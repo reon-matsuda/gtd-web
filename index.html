@@ -1286,7 +1286,8 @@ const SYNC_FIELDS = ['name', 'memo', 'attach', 'status', 'gtd', 'categories', 'a
   'hardDue', 'relatedProjects', 'place', 'snoozeUntil', 'aiFlag', 'linked'];
 const SRV = {
   m: {},
-  put(t) { if (t && t.id && String(t.id).indexOf('tmp_') !== 0) { const o = {}; SYNC_FIELDS.forEach(k => { o[k] = t[k]; }); this.m[t.id] = JSON.stringify(o); } },
+  snap(t) { const o = {}; SYNC_FIELDS.forEach(k => { o[k] = t[k]; }); return JSON.stringify(o); },
+  put(t) { if (t && t.id && String(t.id).indexOf('tmp_') !== 0) this.m[t.id] = this.snap(t); },
   all(list) { this.m = {}; (list || []).forEach(t => this.put(t)); },
   get(id) { return this.m[id] || null; }
 };
@@ -1319,6 +1320,13 @@ const Q = {
 
   load() {
     try { Q.ids = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]') || []; } catch (e) { Q.ids = []; }
+    /* 2026-12：この仕組みより前に溜まっていた変更には「直した時刻」が無い。
+       送るたびに「今」とすると、ほかの端末で後から直した内容を上書きしてしまうので、
+       この版で初めて読み込んだ時刻を、直した時刻として固定する。 */
+    const t0 = Date.now();
+    let stamped = 0;
+    Q.ids.forEach(x => { if (x && !x.at) { x.at = t0; stamped++; } });
+    if (stamped) Q.persist();
     Q.loadErrors();
   },
   persist() {
@@ -1326,10 +1334,26 @@ const Q = {
   },
   /** 操作を登録（同じタスクは最新状態だけ送るので重複は持たない） */
   push(id, type) {
-    const i = Q.ids.findIndex(x => x.id === id);
-    if (i >= 0) { Q.ids[i].type = (type === 'delete') ? 'delete' : Q.ids[i].type; Q.ids[i].v = (Q.ids[i].v || 1) + 1; }
+    const now = Date.now();
+    let e = Q.ids.find(x => x.id === id);
+    if (e) { e.type = (type === 'delete') ? 'delete' : e.type; e.v = (e.v || 1) + 1; }
     // base：変える前のサーバーの値。送るときに今の値と比べ、変えた項目だけを送る（2026-11-07）
-    else Q.ids.push({ id: id, type: type || 'save', v: 1, base: SRV.get(id) || null });
+    else { e = { id: id, type: type || 'save', v: 1, base: SRV.get(id) || null }; Q.ids.push(e); }
+    /* 直した時刻（2026-12）。at＝最後に直した時刻、ft＝項目ごとに最後に直した時刻。
+       複数の端末で同じタスクを直したとき、サーバーはこの時刻を比べて新しい方を残す。 */
+    e.at = now;
+    const t = e.type !== 'delete' ? S.tasks.find(y => y.id === id) : null;
+    if (t) {
+      const cur = SRV.snap(t);
+      let prev = null;
+      try { prev = JSON.parse(e.last || e.base || 'null'); } catch (x) { prev = null; }
+      if (prev) {
+        const now1 = JSON.parse(cur);
+        e.ft = e.ft || {};
+        SYNC_FIELDS.forEach(k => { if (JSON.stringify(now1[k] === undefined ? '' : now1[k]) !== JSON.stringify(prev[k] === undefined ? '' : prev[k])) e.ft[k] = now; });
+      }
+      e.last = cur;
+    }
     Q.persist();
     renderSyncState();
     Q.resetIdle();
@@ -1387,10 +1411,12 @@ const Q = {
    */
   buildOps(batch) {
     return batch.map((x, i) => {
-      if (x.type === 'delete') return { opId: i, type: 'delete', id: x.id };
+      if (x.type === 'delete') return { opId: i, type: 'delete', id: x.id, at: x.at || Date.now() };
       const t = S.tasks.find(y => y.id === x.id);
       if (!t) return null;
       let task = Object.assign({}, t);
+      const at = x.at || Date.now();             // 直した時刻（この仕組みより前に溜まっていた分は「今」）
+      const timesOf = keys => { const o = {}; keys.forEach(k => { o[k] = (x.ft && x.ft[k]) || at; }); return o; };
       if (String(task.id).indexOf('tmp_') === 0) {
         task.clientId = task.clientId || task.id;   // 冪等キー（再送しても1行しか作らない）
         task.id = '';                               // 新規作成
@@ -1405,6 +1431,8 @@ const Q = {
           task = part;
         }
       }
+      task.editedAt = at;
+      task.fieldTimes = timesOf(SYNC_FIELDS.filter(k => task[k] !== undefined));
       return { opId: i, type: 'save', task: task, tempId: x.id };
     }).filter(Boolean);
   },
@@ -1443,14 +1471,22 @@ const Q = {
     Q.flushing = true;
     renderSyncState();
     const batch = Q.ids.map(x => Object.assign({}, x));                    // 送信対象を切り出す（この間の新規操作は次回へ）
+    /* 送った時点のキューの項目そのもの（2026-12）。新規タスクは成功すると仮ID→実IDに付け替わるため、
+       IDで「送った分」を探すと見つからず、送り終えた分がキューに残って次の回にもう一度送られていた。 */
+    const sentObjs = Q.ids.slice();
     const ops = Q.buildOps(batch);
 
     try {
       const res = await api.applyBatch(ops);
-      const failed = [], dropped = [];
+      const failed = [], dropped = [], later = [];
+      let staleN = 0, staleDel = 0;
       (res.results || []).forEach(r => {
         const op = ops.filter(o => o.opId === r.opId)[0];
         if (!op) return;
+        // サーバーが時間切れを避けて「次の回に」と返した分：エラーではない。キューに残してすぐ続きを送る（2026-12）
+        if (r.later) { later.push(op.tempId || op.id); return; }
+        if (r.stale && r.stale.length) staleN++;          // ほかの端末の、より新しい変更が残った項目があった
+        if (r.staleDelete) staleDel++;                     // 削除より後にほかの端末で直されていた → 消さずに戻す
         if (!r.ok) {
           const msg = r.error || '不明なエラー';
           const id = op.tempId || op.id;
@@ -1498,10 +1534,10 @@ const Q = {
       });
 
       // 送信済みをキューから除去（失敗分・送っている間にまた直したものは残して次回送る）
-      const sentIds = batch.map(x => x.id);
       Q.ids = Q.ids.filter(x => {
         if (x.keep) { delete x.keep; return true; }
-        return sentIds.indexOf(x.id) < 0 || failed.some(f => f.id === x.id);
+        if (sentObjs.indexOf(x) < 0) return true;                       // 送っている間に増えた分
+        return failed.some(f => f.id === x.id) || later.indexOf(x.id) >= 0;
       });
       // 成功した分のエラー記録は消す
       const stillBad = {};
@@ -1514,8 +1550,13 @@ const Q = {
       if (dropped.length) {
         toast(dropped.length + '件はもう同期できないため取り下げました（詳細は「同期エラー」から）', 'warn');
       }
+      if (staleN || staleDel) {
+        toast('ほかの端末の、より新しい変更を優先しました（' + (staleN ? staleN + '件は古い方の変更を破棄' : '') +
+              (staleN && staleDel ? '・' : '') + (staleDel ? staleDel + '件は削除せずに戻しました' : '') + '）', 'info');
+      }
+      if (later.length) setTimeout(() => Q.flush(manual), 1500);   // 残りを続けて送る
       if (failed.length) toast(failed.length + '件の同期に失敗しました（次回再送します）: ' + Q.lastError, 'err');
-      else if (manual && !dropped.length) toast(batch.length + '件を同期しました');
+      else if (manual && !dropped.length && !later.length) toast(batch.length + '件を同期しました');
     } catch (e) {
       /**
        * バッチ全体が失敗した場合。
@@ -1674,7 +1715,9 @@ function openErrReport() {
         '<ul class="list-disc space-y-0.5 pl-4">' +
           '<li><b>タスクが見つかりません</b>：スプレッドシート側で既に行が削除されている。破棄して問題ありません。</li>' +
           '<li><b>権限がありません</b>：そのプロジェクトの参加者に入っていない。オーナーに追加を依頼してください。</li>' +
-          '<li>通信エラー：時間をおいて「もう一度送ってみる」で解消することがあります。</li>' +
+          '<li><b>サーバーに届きません</b>：電波・Wi-Fi のほか、Apps Script のデプロイ（URLが変わった・「アクセスできるユーザー」が全員でない・新しい権限の承認待ち）を確認してください。</li>' +
+          '<li><b>[STUCK] 処理が途中で止まりました</b>：サーバーには届いているのに、その変更だけ処理が終わりません。Apps Script エディタ左の［実行数］→ 失敗した doPost を開くと理由が出ます。ほかの変更は先に送られています。</li>' +
+          '<li>通信エラー（Failed to fetch など）：時間をおいて「もう一度送ってみる」で解消することがあります。</li>' +
         '</ul></div>'
     : '<p class="py-10 text-center text-sm text-slate-400">エラーはありません 🎉</p>';
   HDR.show();
@@ -1821,6 +1864,7 @@ async function rpcCall(method, args, timeoutMs) {
       const msg = String(json.error || '不明なエラー');
       if (/^\[AUTH\]/.test(msg)) throw new Error(msg);
       last = new Error(msg);
+      last.server = true;          // サーバーまで届き、理由つきで断られた（通信の失敗ではない）
     } catch (err) {
       if (/^\[AUTH\]/.test(err.message || '')) throw err;
       last = err;
@@ -1886,33 +1930,76 @@ function reportChunk(done, total) {
  *    再送しても安全なのは、各操作がクライアントIDを持っていて
  *    「同じ内容を2回適用しても1行しかできない」ためである。
  */
+/**
+ * サーバーに届くかだけを確かめる（ping はキー不要・何も変えない）。2026-12
+ * 同期が「Failed to fetch」で落ちたとき、
+ *   ・ping も通らない → サーバー自体に届いていない（通信・URL・デプロイの問題）
+ *   ・ping は通る     → サーバーには届くが、その同期の処理が途中で止まっている（重い／特定の変更で失敗）
+ * を見分けるために使う。
+ */
+async function pingServer(ms) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), ms || 15000) : null;
+  try {
+    const res = await fetch(APP_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ ping: true, n: newNonce() }), cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    const j = JSON.parse(await res.text());
+    return !!(j && j.ok && j.pong);
+  } catch (e) { return false; }
+  finally { if (timer) clearTimeout(timer); }
+}
+
 async function applyBatchChunked(ops) {
   const list = ops || [];
-  const chunks = chunkOps(list);
-  let applied = 0, okChunks = 0;
+  const queue = chunkOps(list);
+  const total = queue.length;
+  let applied = 0, okChunks = 0, done = 0, isolated = 0, failedGroups = 0;
+  let reachable = null;             // null＝まだ確かめていない
   const results = [];
   let lastError = null;
 
-  for (let i = 0; i < chunks.length; i++) {
-    reportChunk(i, chunks.length);
-    const c = chunks[i];
+  while (queue.length) {
+    reportChunk(done, Math.max(total, done + queue.length));
+    const c = queue.shift();
     try {
       const r = await rpcCall('applyBatch', [c], batchTimeout(c.length));
       applied += Number((r && r.applied) || 0);
       (r && r.results ? r.results : []).forEach(x => results.push(x));
       okChunks++;
     } catch (err) {
-      // この塊は落ちた。残りの塊は続行する（通信の一時的な失敗なら次は通る）
       lastError = err;
       const msg = String((err && err.message) || err);
+      const netFail = !err.server && !/^\[AUTH\]/.test(msg);
+      if (netFail) {
+        if (reachable === null) reachable = await pingServer();
+        if (!reachable) {
+          /* サーバー自体に届かない：残りを送っても同じなので、ここでやめる */
+          const why = 'サーバーに届きません（' + msg + '）。電波・Wi-Fi、または Apps Script のデプロイ（URL・アクセスできる人）を確認してください';
+          [c].concat(queue).forEach(ch => ch.forEach(op => results.push({ opId: op.opId, type: op.type, ok: false, error: why })));
+          queue.length = 0;
+          lastError = new Error(why);
+          break;
+        }
+        /* サーバーには届く：この塊のどれかが重い・処理の途中で止まる。半分に分けて送り直し、
+           止まる変更だけを取り分ける（ほかの変更まで巻き添えで止めない） */
+        if (c.length > 1) { const h = Math.ceil(c.length / 2); queue.unshift(c.slice(0, h), c.slice(h)); continue; }
+        isolated++; failedGroups++;
+        results.push({ opId: c[0].opId, type: c[0].type, ok: false,
+          error: '[STUCK] サーバーでこの変更の処理が途中で止まりました（' + msg + '）。Apps Script エディタの［実行数］で doPost のエラー内容を確認できます' });
+        done++;
+        continue;
+      }
+      // サーバーが理由つきで断った（ロック待ち・権限など）：その塊の変更に理由を付けて返す
+      failedGroups++;
       c.forEach(op => results.push({ opId: op.opId, type: op.type, ok: false, error: msg }));
     }
+    done++;
   }
-  reportChunk(chunks.length, 0);
+  reportChunk(done, 0);
 
-  // 全部の塊が落ちた場合だけ、従来どおり例外として扱う（接続不能と区別がつかないため）
-  if (chunks.length && !okChunks) throw lastError || new Error('同期できませんでした');
-  return { applied: applied, results: results, chunks: chunks.length, failedChunks: chunks.length - okChunks };
+  // 1件も送れず、しかも取り分けもしていない（＝全部同じ理由で落ちた）ときだけ、例外として扱う
+  if (list.length && !okChunks && !isolated) throw lastError || new Error('同期できませんでした');
+  return { applied: applied, results: results, chunks: total, failedChunks: failedGroups };
 }
 
 const api = new Proxy({}, {
