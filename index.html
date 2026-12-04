@@ -3671,11 +3671,13 @@ function folderTreeHtml(selId, terms) {
       let c = p, k = 0; while (c && k++ < 50) { show[c.id] = true; c = S.projMap[folderParent(c)]; }
     });
   }
-  const openCount = id => { const sub = folderSubtree(id); return S.tasks.filter(t => sub[t.project] && t.status !== 'Done').length; };
+  const counts = folderOpenCounts();
+  const openCount = id => counts[id] || 0;
+  const cmp = NAVP.cmp();
   const node = (p, depth, seen) => {
     if (seen[p.id] || (show && !show[p.id])) return '';
     seen[p.id] = true;
-    const kids = folderChildren(p.id).filter(c => !show || show[c.id]).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ja'));
+    const kids = folderChildren(p.id).filter(c => !show || show[c.id]).sort(cmp);
     const isOpen = !!(show || open[p.id]);
     const n = openCount(p.id);
     return '<li>' +
@@ -3691,7 +3693,7 @@ function folderTreeHtml(selId, terms) {
       (kids.length && isOpen ? '<ul>' + kids.map(c => node(c, depth + 1, seen)).join('') + '</ul>' : '') +
     '</li>';
   };
-  const roots = folderChildren('').sort((a, b) => String(a.name).localeCompare(String(b.name), 'ja'));
+  const roots = folderChildren('').sort(cmp);
   const noneN = S.tasks.filter(t => !t.project && t.status !== 'Done').length;
   return '<ul class="ftree">' +
     '<li><div class="ft-row fold-drop flex items-center gap-1 rounded py-0.5 pr-1 ' + (!selId ? 'bg-indigo-100 text-indigo-900' : 'hover:bg-slate-100') + '" data-drop="">' +
@@ -3752,6 +3754,187 @@ function relatedHereHtml(here) {
 }
 
 /* =========================================================================
+ * ナビゲーションウィンドウ（左のフォルダ一覧）：📌ピン留め・⭐よく使うフォルダ・並べ替え（2026-12-04）
+ * -------------------------------------------------------------------------
+ * ・📌 ピン留め：右クリック →「ナビにピン留め」、またはフォルダを「📌 ピン留め」の見出しへドラッグ。
+ *   順番は ▲▼ で入れ替え。端末をまたいで共有（userState.navPins）
+ * ・⭐ よく使う：開いた回数と新しさから上位6つ（この端末の記録。ピン留め済みは出さない）
+ * ・すべてのフォルダ（今までどおりの木）：並べ替え＝名前順／未完了が多い順／よく使う順／最近開いた順
+ * =======================================================================*/
+const NAVP = {
+  VISIT_KEY: 'gtdFolderVisits_v1', SORT_KEY: 'gtdNavSort_v1',
+  visits: null,
+  loadVisits() {
+    if (this.visits) return this.visits;
+    try { this.visits = JSON.parse(localStorage.getItem(this.VISIT_KEY) || '{}') || {}; } catch (e) { this.visits = {}; }
+    return this.visits;
+  },
+  visit(id) {
+    if (!id) return;
+    const v = this.loadVisits();
+    const r = v[id] || { n: 0, t: 0 };
+    r.n++; r.t = Date.now(); v[id] = r;
+    const ids = Object.keys(v);
+    if (ids.length > 300) ids.sort((a, b) => v[a].t - v[b].t).slice(0, ids.length - 300).forEach(k => delete v[k]);
+    try { localStorage.setItem(this.VISIT_KEY, JSON.stringify(v)); } catch (e) {}
+  },
+  /** よく使う度合い：回数を、最後に開いてからの日数で薄める（30日で半分） */
+  score(id) {
+    const r = this.loadVisits()[id];
+    if (!r) return 0;
+    return r.n * Math.pow(0.5, (Date.now() - r.t) / (30 * 86400000));
+  },
+  pins() { return ((S.userState && S.userState.navPins) || []).filter(id => S.projMap[id]); },
+  setPins(list) {
+    S.userState = S.userState || {};
+    S.userState.navPins = list.slice(0, 30);
+    try { saveCache(); } catch (e) {}
+    api.saveUserState({ navPins: S.userState.navPins }).catch(() => toast('ピン留めを保存できませんでした（この端末には残っています）', 'warn'));
+    renderProjects();
+  },
+  isPinned(id) { return this.pins().indexOf(id) >= 0; },
+  pin(id) { if (!S.projMap[id] || this.isPinned(id)) return; this.setPins(this.pins().concat([id])); toast('📌「' + S.projMap[id].name + '」をピン留めしました'); },
+  unpin(id) { this.setPins(this.pins().filter(x => x !== id)); },
+  move(id, d) {
+    const a = this.pins(), i = a.indexOf(id), j = i + d;
+    if (i < 0 || j < 0 || j >= a.length) return;
+    a[i] = a[j]; a[j] = id; this.setPins(a);
+  },
+  frequent(n) {
+    const pinned = {}; this.pins().forEach(id => { pinned[id] = true; });
+    return Object.keys(this.loadVisits()).filter(id => S.projMap[id] && !pinned[id] && this.score(id) > 0.3)
+      .sort((a, b) => this.score(b) - this.score(a)).slice(0, n || 6);
+  },
+  sortKey() { try { return localStorage.getItem(this.SORT_KEY) || 'name'; } catch (e) { return 'name'; } },
+  setSort(v) { try { localStorage.setItem(this.SORT_KEY, v); } catch (e) {} renderProjects(); },
+  /** 木の並べ方 */
+  cmp() {
+    const k = this.sortKey();
+    const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'ja');
+    if (k === 'open') { const c = folderOpenCounts(); return (a, b) => (c[b.id] || 0) - (c[a.id] || 0) || byName(a, b); }
+    if (k === 'freq') return (a, b) => this.score(b.id) - this.score(a.id) || byName(a, b);
+    if (k === 'recent') { const v = this.loadVisits(); return (a, b) => ((v[b.id] || {}).t || 0) - ((v[a.id] || {}).t || 0) || byName(a, b); }
+    return byName;
+  },
+  /** ピン留め・よく使うの一覧（木の上に出す） */
+  html(here) {
+    const pins = this.pins(), freq = this.frequent(6);
+    const counts = folderOpenCounts();
+    const row = (id, pinned, i) => {
+      const p = S.projMap[id], up = folderParent(p);
+      return '<div class="nav-q group fold-drop flex items-center gap-1 rounded py-0.5 pl-1 pr-1 ' + (id === here ? 'bg-indigo-100 text-indigo-900' : 'hover:bg-slate-100') + '" data-drop="' + esc(id) + '" data-ctx="folder:' + esc(id) + '">' +
+        '<button type="button" class="ft-go flex min-w-0 flex-1 items-center gap-1 text-left text-[13px]" data-fid="' + esc(id) + '" title="' + esc(folderPathStr(id)) + '">' +
+          '<span aria-hidden="true">' + (pinned ? '📌' : '⭐') + '</span><span class="truncate">' + esc(p.name || '（名称未設定）') + '</span>' +
+          (up ? '<span class="shrink truncate text-[10px] text-slate-400">' + esc(S.projMap[up].name) + '</span>' : '') +
+          (counts[id] ? '<span class="ml-auto shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] tabular-nums text-slate-500">' + counts[id] + '</span>' : '') +
+        '</button>' +
+        (pinned ? '<span class="nav-q-ops flex shrink-0 opacity-40 group-hover:opacity-100">' +
+          '<button type="button" class="nav-pin-mv rounded px-0.5 text-[10px] text-slate-500 hover:bg-slate-200" data-fid="' + esc(id) + '" data-d="-1" aria-label="上へ"' + (i === 0 ? ' disabled' : '') + '>▲</button>' +
+          '<button type="button" class="nav-pin-mv rounded px-0.5 text-[10px] text-slate-500 hover:bg-slate-200" data-fid="' + esc(id) + '" data-d="1" aria-label="下へ"' + (i === pins.length - 1 ? ' disabled' : '') + '>▼</button>' +
+          '<button type="button" class="nav-unpin rounded px-0.5 text-[10px] text-slate-500 hover:bg-slate-200" data-fid="' + esc(id) + '" aria-label="ピン留めを外す" title="ピン留めを外す">✕</button></span>'
+          : '<button type="button" class="nav-pin shrink-0 rounded px-0.5 text-[10px] text-slate-400 opacity-0 hover:bg-slate-200 group-hover:opacity-100" data-fid="' + esc(id) + '" title="ピン留めする" aria-label="ピン留めする">📌</button>') +
+      '</div>';
+    };
+    return '<div class="nav-quick mb-1 border-b border-slate-200 pb-1">' +
+      '<p class="nav-pin-drop rounded px-1 py-0.5 text-[11px] font-bold text-slate-500" title="フォルダをここへドラッグするとピン留め">📌 ピン留め</p>' +
+      (pins.length ? pins.map((id, i) => row(id, true, i)).join('') : '<p class="px-2 pb-1 text-[10px] text-slate-400">右クリック →「ナビにピン留め」か、ここへフォルダをドラッグ</p>') +
+      (freq.length ? '<p class="mt-1 px-1 py-0.5 text-[11px] font-bold text-slate-500">⭐ よく使う</p>' + freq.map(id => row(id, false)).join('') : '') +
+    '</div>' +
+    '<div class="mb-0.5 flex items-center gap-1 px-1"><span class="text-[11px] font-bold text-slate-500">🗂 すべてのフォルダ</span>' +
+      '<select id="navSort" class="ml-auto rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] text-slate-600" aria-label="並べ替え">' +
+        [['name', '名前順'], ['open', '未完了が多い順'], ['freq', 'よく使う順'], ['recent', '最近開いた順']].map(o => '<option value="' + o[0] + '"' + (this.sortKey() === o[0] ? ' selected' : '') + '>' + o[1] + '</option>').join('') +
+      '</select></div>';
+  }
+};
+/** フォルダごとの未完了タスク数（中のフォルダの分も含む）。1回の描画で1度だけ数える */
+let FOLDER_COUNTS_CACHE = null;
+function folderOpenCounts() {
+  const sig = S.tasks.length + ':' + S.projects.length;
+  if (FOLDER_COUNTS_CACHE && FOLDER_COUNTS_CACHE.sig === sig && Date.now() - FOLDER_COUNTS_CACHE.at < 2000) return FOLDER_COUNTS_CACHE.c;
+  const c = {};
+  S.tasks.forEach(t => {
+    if (t.status === 'Done' || !t.project) return;
+    let cur = S.projMap[t.project], g = 0;
+    while (cur && g++ < 50) { c[cur.id] = (c[cur.id] || 0) + 1; cur = S.projMap[folderParent(cur)]; }
+  });
+  FOLDER_COUNTS_CACHE = { sig: sig, at: Date.now(), c: c };
+  return c;
+}
+
+/* =========================================================================
+ * フォルダの中身の表示（エクスプローラーの「表示」）2026-12-04
+ *   large＝大アイコン／medium＝中アイコン／small＝小アイコン／list＝一覧／details＝詳細／tiles＝並べて表示（今までのカード）
+ * 詳細では見出しを押すと並べ替え（もう一度押すと逆順）。フォルダが先、タスク・メモが後（エクスプローラーと同じ）
+ * =======================================================================*/
+const EX_VIEWS = [['large', '大アイコン'], ['medium', '中アイコン'], ['small', '小アイコン'], ['list', '一覧'], ['details', '詳細'], ['tiles', '並べて表示']];
+function exViewKey() { try { const v = localStorage.getItem('gtdFolderView_v1'); return EX_VIEWS.some(x => x[0] === v) ? v : 'tiles'; } catch (e) { return 'tiles'; } }
+function exSetView(v) { try { localStorage.setItem('gtdFolderView_v1', v); } catch (e) {} renderProjects(); }
+/** 1件分の見せる値（フォルダとタスクで共通の形にそろえる） */
+function exRow(it) {
+  if (it.kind === 'folder') {
+    const p = it.p;
+    return { kind: 'folder', id: p.id, name: p.name || '（名称未設定）', icon: p.kids ? '📂' : '📁', type: 'フォルダ',
+      status: p.status || '進行中', due: p.deadline || p.end || '', open: p.st ? p.st.open : 0,
+      meta: (p.st && p.st.open ? '未完了 ' + p.st.open : '') + (p.kids ? (p.st && p.st.open ? '・' : '') + '📁' + p.kids : ''), updated: '', done: p.status === 'Done' };
+  }
+  const t = it.t;
+  const memo = isAreaLike(t.gtd);
+  return { kind: 'task', id: t.id, name: (t.importance === '高' ? '🚩 ' : '') + (t.repeatRule ? '🔁 ' : '') + (t.name || ''), icon: memo ? '🗒' : (t.status === 'Done' ? '✅' : '📄'),
+    type: memo ? 'メモ（' + t.gtd + '）' : String(t.gtd || '').replace(/^[\d-]+_/, ''), status: t.status || '', due: t.hardDue || t.due || '', hard: !!t.hardDue,
+    open: -1, meta: t.hardDue ? '⛔' + t.hardDue.slice(5) : (t.due ? t.due.slice(5) : ''), updated: t.updated || '', done: t.status === 'Done' };
+}
+/** フォルダ（list の要素）とタスクをまとめて、選んだ表示で描く */
+function exViewHtml(folders, tasks, mode) {
+  let rows = folders.map(p => exRow({ kind: 'folder', p: p })).concat(tasks.map(t => exRow({ kind: 'task', t: t })));
+  const ds = EX.dsort;
+  if (ds && ds.k) {
+    const val = r => ds.k === 'name' ? r.name : ds.k === 'type' ? r.type : ds.k === 'status' ? r.status : ds.k === 'due' ? (r.due || '9999') : ds.k === 'open' ? r.open : r.updated || '';
+    const cmp = (a, b) => { const x = val(a), y = val(b); return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'ja')) * ds.d; };
+    rows = rows.filter(r => r.kind === 'folder').sort(cmp).concat(rows.filter(r => r.kind === 'task').sort(cmp));
+  }
+  if (!rows.length) return '<p class="py-6 text-center text-sm text-slate-400">このフォルダは空です（右クリック →「新しいフォルダ／タスク」）</p>';
+  const attrs = r => ' data-sel="' + r.kind + ':' + esc(r.id) + '" draggable="true" data-drag="' + r.kind + ':' + esc(r.id) + '"' +
+    (r.kind === 'folder' ? ' data-pid="' + esc(r.id) + '" data-drop="' + esc(r.id) + '"' : '') +
+    (EX.isSel(r.kind, r.id) ? ' aria-selected="true"' : '');
+  const cls = r => 'ex-item' + (r.kind === 'folder' ? ' fold-drop' : '') + (EX.isSel(r.kind, r.id) ? ' ex-on' : '') + (EX.isCut(r.kind, r.id) ? ' opacity-50' : '') + (r.done ? ' text-slate-400' : '');
+  const more = r => '<button type="button" class="ex-more shrink-0 rounded px-1.5 text-sm leading-none text-slate-400 hover:bg-slate-100" data-item="' + r.kind + ':' + esc(r.id) + '" aria-label="メニュー">⋯</button>';
+  if (mode === 'large' || mode === 'medium') {
+    const big = mode === 'large';
+    return '<div class="grid gap-1" style="grid-template-columns:repeat(auto-fill,minmax(' + (big ? '7.5rem' : '5.5rem') + ',1fr))">' + rows.map(r =>
+      '<div class="' + cls(r) + ' flex cursor-default flex-col items-center gap-0.5 rounded-lg p-2 text-center hover:bg-slate-100"' + attrs(r) + ' title="' + esc(r.name) + '">' +
+        '<span class="' + (big ? 'text-5xl' : 'text-3xl') + ' leading-none" aria-hidden="true">' + r.icon + '</span>' +
+        '<span class="line-clamp-2 w-full break-all text-xs text-slate-800">' + esc(r.name) + '</span>' +
+        (big && r.meta ? '<span class="text-[10px] text-slate-400">' + esc(r.meta) + '</span>' : '') +
+      '</div>').join('') + '</div>';
+  }
+  if (mode === 'small') {
+    return '<div class="grid gap-x-2" style="grid-template-columns:repeat(auto-fill,minmax(13rem,1fr))">' + rows.map(r =>
+      '<div class="' + cls(r) + ' flex cursor-default items-center gap-1.5 rounded px-1.5 py-1 hover:bg-slate-100"' + attrs(r) + ' title="' + esc(r.name) + '">' +
+        '<span aria-hidden="true">' + r.icon + '</span><span class="min-w-0 flex-1 truncate text-xs text-slate-800">' + esc(r.name) + '</span></div>').join('') + '</div>';
+  }
+  if (mode === 'list') {
+    return '<div class="rounded-lg bg-white ring-1 ring-slate-200">' + rows.map(r =>
+      '<div class="' + cls(r) + ' flex cursor-default items-center gap-2 border-b border-slate-100 px-2 py-1.5 last:border-0 hover:bg-slate-50"' + attrs(r) + '>' +
+        '<span aria-hidden="true">' + r.icon + '</span><span class="min-w-0 flex-1 truncate text-xs text-slate-800">' + esc(r.name) + '</span>' +
+        (r.meta ? '<span class="shrink-0 text-[10px] ' + (r.hard ? 'font-semibold text-rose-600' : 'text-slate-400') + '">' + esc(r.meta) + '</span>' : '') + more(r) + '</div>').join('') + '</div>';
+  }
+  // details（詳細）
+  const th = (k, label, extra) => '<th class="sticky top-0 bg-slate-50 px-2 py-1.5 text-left font-medium text-slate-500' + (extra || '') + '"><button type="button" class="ex-th flex items-center gap-1 hover:text-slate-800" data-k="' + k + '">' + label +
+    (ds && ds.k === k ? '<span class="text-[9px]">' + (ds.d > 0 ? '▲' : '▼') + '</span>' : '') + '</button></th>';
+  return '<div class="overflow-x-auto rounded-lg bg-white ring-1 ring-slate-200"><table class="w-full min-w-[640px] text-xs">' +
+    '<thead><tr class="border-b border-slate-200">' + th('name', '名前') + th('type', '種類') + th('status', '状態') + th('due', '期限') + th('open', '未完了', ' text-right') + th('updated', '更新日時') + '<th class="w-8"></th></tr></thead><tbody>' +
+    rows.map(r => '<tr class="' + cls(r) + ' cursor-default border-b border-slate-100 hover:bg-slate-50"' + attrs(r) + '>' +
+      '<td class="max-w-[22rem] px-2 py-1.5"><span class="flex min-w-0 items-center gap-1.5"><span aria-hidden="true">' + r.icon + '</span><span class="truncate text-slate-800">' + esc(r.name) + '</span></span></td>' +
+      '<td class="whitespace-nowrap px-2 py-1.5 text-slate-500">' + esc(r.type) + '</td>' +
+      '<td class="whitespace-nowrap px-2 py-1.5 text-slate-500">' + esc(r.status) + '</td>' +
+      '<td class="whitespace-nowrap px-2 py-1.5 ' + (r.hard ? 'font-semibold text-rose-600' : 'text-slate-500') + '">' + esc(r.due) + '</td>' +
+      '<td class="whitespace-nowrap px-2 py-1.5 text-right tabular-nums text-slate-500">' + (r.kind === 'folder' ? r.open : '') + '</td>' +
+      '<td class="whitespace-nowrap px-2 py-1.5 text-slate-400">' + esc(String(r.updated).slice(0, 16)) + '</td>' +
+      '<td class="px-1">' + more(r) + '</td></tr>').join('') +
+    '</tbody></table></div>';
+}
+
+/* =========================================================================
  * フォルダ画面をエクスプローラーのように（2026-12-04）
  * -------------------------------------------------------------------------
  * ・タブ：フォルダを複数のタブで同時に開ける（端末に覚える）。＋で新しいタブ、×で閉じる
@@ -3796,7 +3979,8 @@ const EX = {
     const t = this.tabs[this.active];
     if (t.at !== (S.folderAt || '')) { t.at = S.folderAt || ''; this.saveTabs(); }
   },
-  go(at) { S.folderAt = at || ''; S.projQ = ''; this.clear(); renderProjects(); NAV.push(); },
+  dsort: null,             // 詳細表示の並べ替え {k, d}
+  go(at) { S.folderAt = at || ''; S.projQ = ''; if (!S.dragItem) this.clear(); renderProjects(); NAV.push(); },
   newTab(at) {
     this.loadTabs();
     if (this.tabs.length >= 12) { toast('タブは12個までです', 'warn'); return; }
@@ -3972,6 +4156,10 @@ const EX = {
       b('selMode', this.selMode ? '☑ 選択中' : '☐ 選択', 'タップで選べるようにする（スマホ）', false, this.selMode ? ' bg-indigo-100 font-semibold text-indigo-800' : '') +
       b('selAll', 'すべて選択', 'この中を全部選ぶ（Ctrl+A）', false) +
       '<span id="exSelCount" class="px-1 text-[11px] text-slate-500">' + (n ? n + '件を選択中' : '') + '</span>' +
+      '<label class="ml-auto flex items-center gap-1 text-xs text-slate-600">表示' +
+        '<select id="exView" class="rounded-md border border-slate-300 bg-white px-1.5 py-1 text-xs">' +
+          EX_VIEWS.map(v => '<option value="' + v[0] + '"' + (exViewKey() === v[0] ? ' selected' : '') + '>' + v[1] + '</option>').join('') +
+        '</select></label>' +
     '</div>';
   },
   /* ---------- 右クリックメニュー ---------- */
@@ -3990,6 +4178,7 @@ const EX = {
         row('open', '開く', 'Enter', n > 1) + row('newtab', '新しいタブで開く', '', n > 1) + sep +
         row('cut', '✂ 切り取り', 'Ctrl+X') + row('pasteInto', '📋 この中に貼り付け', '', !canPaste || n > 1) + sep +
         row('newFolderIn', '＋ この中に新しいフォルダ', '', n > 1) + row('newTaskIn', '＋ この中に新しいタスク', '', n > 1) + sep +
+        row(NAVP.isPinned(it.id) ? 'unpin' : 'pin', NAVP.isPinned(it.id) ? '📌 ピン留めを外す' : '📌 ナビにピン留め', '', n > 1) + sep +
         row('rename', '✏ 名前の変更', 'F2', n > 1) + row('props', '⚙ フォルダの設定', '', n > 1) + row('delete', '🗑 削除', 'Delete', false, true);
     } else if (it && it.kind === 'task') {
       html = '<p class="truncate px-3 pb-1 pt-0.5 text-[10px] text-slate-400">📄 ' + esc(n > 1 ? n + '件を選択中' : ((S.tasks.find(t => t.id === it.id) || {}).name || '')) + '</p>' +
@@ -4031,6 +4220,8 @@ const EX = {
       case 'newTaskIn': return this.newTask(it.id);
       case 'selAll': return this.selectAll();
       case 'props': return openProject(it && it.kind === 'folder' ? it.id : here);
+      case 'pin': return NAVP.pin(it.id);
+      case 'unpin': return NAVP.unpin(it.id);
     }
   },
   async doBar(act) {
@@ -4056,6 +4247,7 @@ function initExplorer() {
 
   // クリック：PC は選ぶ（開くのはダブルクリック）。スマホは「☑ 選択」のときだけ選ぶ
   body.addEventListener('click', e => {
+    if (EX.suppressClick) { EX.suppressClick = false; e.stopPropagation(); e.preventDefault(); return; }
     const more = e.target.closest('.ex-more');
     if (more) {
       e.stopPropagation(); e.preventDefault();
@@ -4067,10 +4259,61 @@ function initExplorer() {
     }
     const el = e.target.closest('[data-sel]');
     if (!el || isCtl(e.target)) { if (!el && !isCtl(e.target) && !EX.touch() && EX.sel.size) { EX.clear(); EX.paint(); } return; }
-    if (EX.touch() && !EX.selMode) return;                         // スマホ：今までどおりタップで開く
+    if (EX.touch() && !EX.selMode) {                                // スマホ：タップで開く
+      // 並べて表示（カード）は今までの仕組みで開く。アイコン・一覧・詳細はここで開く
+      if (!el.classList.contains('proj-card') && !e.target.closest('.open-task')) { e.stopPropagation(); e.preventDefault(); EX.open(EX.parse(el.dataset.sel)); }
+      return;
+    }
     e.stopPropagation(); e.preventDefault();
     EX.pick(el.dataset.sel, EX.selMode ? 'toggle' : (e.shiftKey ? 'range' : (e.ctrlKey || e.metaKey) ? 'toggle' : 'one'));
   }, true);
+  body.addEventListener('click', e => {
+    const th = e.target.closest('.ex-th');
+    if (th) { const k = th.dataset.k; EX.dsort = EX.dsort && EX.dsort.k === k ? { k: k, d: -EX.dsort.d } : { k: k, d: 1 }; renderProjects(); return; }
+    const mv = e.target.closest('.nav-pin-mv');
+    if (mv) { e.stopPropagation(); NAVP.move(mv.dataset.fid, Number(mv.dataset.d)); return; }
+    const up = e.target.closest('.nav-unpin');
+    if (up) { e.stopPropagation(); NAVP.unpin(up.dataset.fid); return; }
+    const pn = e.target.closest('.nav-pin');
+    if (pn) { e.stopPropagation(); NAVP.pin(pn.dataset.fid); return; }
+  });
+  document.addEventListener('change', e => {
+    if (e.target.id === 'exView') exSetView(e.target.value);
+    if (e.target.id === 'navSort') NAVP.setSort(e.target.value);
+  });
+  /* ドラッグで四角く囲んで選ぶ（PC）。何もない所から押して動かす。Ctrl を押しながらだと今の選択に足す */
+  body.addEventListener('mousedown', e => {
+    if (e.button !== 0 || EX.touch()) return;
+    if (!e.target.closest('.ex-pane')) return;
+    if (e.target.closest('[data-sel],button,a,input,select,textarea,label,summary')) return;
+    EX.band = { x: e.pageX, y: e.pageY, base: (e.ctrlKey || e.metaKey) ? new Set(EX.sel) : new Set(), moved: false };
+    e.preventDefault();                                   // 文字が選ばれないように
+  });
+  document.addEventListener('mousemove', e => {
+    const b = EX.band;
+    if (!b) return;
+    if (!b.moved && Math.abs(e.pageX - b.x) + Math.abs(e.pageY - b.y) < 5) return;
+    b.moved = true;
+    let box = $('#exBand');
+    if (!box) { box = document.createElement('div'); box.id = 'exBand'; box.style.cssText = 'position:absolute;z-index:60;pointer-events:none;border:1px solid #6366f1;background:rgba(99,102,241,.12)'; document.body.appendChild(box); }
+    const x1 = Math.min(b.x, e.pageX), y1 = Math.min(b.y, e.pageY), x2 = Math.max(b.x, e.pageX), y2 = Math.max(b.y, e.pageY);
+    box.style.left = x1 + 'px'; box.style.top = y1 + 'px'; box.style.width = (x2 - x1) + 'px'; box.style.height = (y2 - y1) + 'px'; box.style.display = 'block';
+    EX.sel = new Set(b.base);
+    $$('#projBody .ex-pane [data-sel]').forEach(el => {
+      const r = el.getBoundingClientRect(), L = r.left + window.scrollX, T = r.top + window.scrollY;
+      if (L < x2 && L + r.width > x1 && T < y2 && T + r.height > y1) EX.sel.add(el.dataset.sel);
+    });
+    EX.paint();
+    // 画面の端まで来たら少しずつスクロール
+    if (e.clientY > window.innerHeight - 40) window.scrollBy(0, 24); else if (e.clientY < 40) window.scrollBy(0, -24);
+  });
+  document.addEventListener('mouseup', () => {
+    const b = EX.band;
+    if (!b) return;
+    EX.band = null;
+    const box = $('#exBand'); if (box) box.style.display = 'none';
+    if (b.moved) { EX.suppressClick = true; setTimeout(() => { EX.suppressClick = false; }, 0); }
+  });
   body.addEventListener('dblclick', e => {
     const el = e.target.closest('[data-sel]');
     if (!el || isCtl(e.target)) return;
@@ -4131,6 +4374,7 @@ function renderProjects() {
   if (S.folderAt && !S.projMap[S.folderAt]) S.folderAt = '';          // 消えたフォルダにいたら一番上へ
   EX.syncTab();
   const here = S.folderAt || '';
+  if (here !== EX.lastHere) { NAVP.visit(here); EX.lastHere = here; }       // よく使うフォルダの記録
   // 右側：検索中は全階層から当たったもの、普段は今いるフォルダの直下
   const base = terms.length
     ? S.projects.filter(p => matchTerms(folderPath(p.id).join(SEARCH_SEP) + SEARCH_SEP + (p.goal || ''), terms))
@@ -4215,10 +4459,14 @@ function renderProjects() {
 
   // 今いるフォルダに直接入っているタスク（中のフォルダの分は、そのフォルダを開くと見える）
   let taskHtml = '';
+  const view = exViewKey();
+  let own = [], doneN = 0;
   if (!terms.length) {
     const inHere = t => here ? t.project === here : !t.project;
-    const own = S.tasks.filter(t => inHere(t) && t.status !== 'Done').sort(sorter());
-    const doneN = S.tasks.filter(t => inHere(t) && t.status === 'Done').length;
+    own = S.tasks.filter(t => inHere(t) && t.status !== 'Done').sort(sorter());
+    doneN = S.tasks.filter(t => inHere(t) && t.status === 'Done').length;
+  }
+  if (!terms.length && view === 'tiles') {
     const shown = own.slice(0, 200);
     taskHtml = '<h3 class="mb-1 mt-4 text-xs font-bold text-slate-500">📄 ' + (here ? 'このフォルダ' : 'フォルダに入っていない') + 'のタスク・メモ（' + own.length + '件' + (doneN ? '／Done ' + doneN + '件' : '') + '）</h3>' +
       (shown.length ? '<div class="space-y-1">' + shown.map(t =>
@@ -4234,7 +4482,11 @@ function renderProjects() {
     taskHtml += here ? relatedHereHtml(here) : '';
   }
 
-  const right = (list.length || !here || terms.length ? '<div class="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">' +
+  const right = view !== 'tiles'
+    ? '<p class="mb-1 text-[11px] text-slate-500">' + (terms.length ? '「' + esc(S.projQ) + '」に当たったフォルダ ' + list.length + '件'
+        : 'フォルダ ' + list.length + '・タスク／メモ ' + own.length + '件' + (doneN ? '（Done ' + doneN + '件は表示しません）' : '') + (own.length > 300 ? '（先頭300件）' : '')) + '</p>' +
+      exViewHtml(list, own.slice(0, 300), view) + (here && !terms.length ? relatedHereHtml(here) : '')
+    : (list.length || !here || terms.length ? '<div class="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">' +
       (list.map(card).join('') || '<p class="col-span-full py-6 text-center text-sm text-slate-400">' +
         (terms.length ? '見つかりませんでした' : (here ? '中のフォルダはありません' : 'フォルダがありません。「＋ フォルダ」で作れます')) + '</p>') + '</div>' : '') +
     taskHtml;
@@ -4247,9 +4499,10 @@ function renderProjects() {
         '<button type="button" class="ft-all rounded border border-slate-300 px-1.5 py-1 text-[10px] text-slate-600" data-a="close" title="全部閉じる">⊟</button>' +
         '<button type="button" class="ft-hide rounded border border-slate-300 px-1.5 py-1 text-[10px] text-slate-600 lg:hidden">' + (treeHidden ? '🌳 ツリーを出す' : '隠す') + '</button>' +
       '</div>' +
+      (terms.length ? '' : NAVP.html(here)) +
       (treeHidden ? '' : '<div class="ftree-wrap max-h-[55vh] overflow-auto lg:max-h-none">' + folderTreeHtml(here, terms) + '</div>') +
     '</aside>' +
-    '<section class="min-w-0">' + right + '</section></div>';
+    '<section class="ex-pane min-w-0 pb-24" style="min-height:60vh">' + right + '</section></div>';
 }
 
 /* =========================================================================
@@ -10282,7 +10535,33 @@ document.addEventListener('dragstart', e => {
   if (!src) return;
   try { e.dataTransfer.setData('text/plain', src.dataset.drag); e.dataTransfer.effectAllowed = 'move'; } catch (x) {}
   S.dragItem = src.dataset.drag;
+  // エクスプローラーと同じ：選んでいないものを掴んだら、それだけを選び直す
+  if (src.dataset.sel && !EX.sel.has(src.dataset.sel)) { EX.sel.clear(); EX.sel.add(src.dataset.sel); EX.paint(); }
 });
+// 掴んだ元が描き直しで消えると dragend が来ないことがあるので、次に押したときに必ず片付ける
+document.addEventListener('mousedown', () => { if (!EX.band) S.dragItem = null; }, true);
+/* ドラッグ中に別のタブの上で少し待つと、そのタブに切り替わる（中のフォルダへ落とせるように） */
+document.addEventListener('dragover', e => {
+  if (!S.dragItem) return;
+  const pinHead = e.target.closest && e.target.closest('#view-projects .nav-pin-drop');
+  if (pinHead && /^folder:/.test(S.dragItem)) { e.preventDefault(); pinHead.classList.add('drop-hover'); }
+  const tab = e.target.closest && e.target.closest('#view-projects .ex-tab-go');
+  if (!tab) { if (EX.hoverTab != null) { clearTimeout(EX.hoverT); EX.hoverTab = null; } return; }
+  const i = Number(tab.dataset.tab);
+  if (i === EX.active || EX.hoverTab === i) return;
+  clearTimeout(EX.hoverT); EX.hoverTab = i;
+  EX.hoverT = setTimeout(() => { EX.hoverTab = null; if (S.dragItem) EX.switchTab(i); }, 600);
+});
+document.addEventListener('drop', e => {
+  const pinHead = S.dragItem && e.target.closest && e.target.closest('#view-projects .nav-pin-drop');
+  if (!pinHead) return;
+  e.preventDefault(); e.stopPropagation();
+  pinHead.classList.remove('drop-hover');
+  const k = String(S.dragItem); S.dragItem = null;
+  const ids = (EX.sel.has(k) ? EX.items() : [EX.parse(k)]).filter(it => it.kind === 'folder').map(it => it.id);
+  const add = ids.filter(id => !NAVP.isPinned(id));
+  if (add.length) { NAVP.setPins(NAVP.pins().concat(add)); toast('📌 ' + add.length + '件をピン留めしました'); }
+}, true);
 document.addEventListener('dragover', e => {
   const tg = S.dragItem && e.target.closest && e.target.closest('#view-projects .fold-drop');
   if (!tg) return;
