@@ -995,6 +995,18 @@
 </div>
 
 <!-- ===================== 同期エラーの詳細レポート ===================== -->
+<!-- 📐 フォルダの構成ルール（2026-12-04）：フォルダ画面の「📐 ルール」・フォルダ設定の案内欄から開く -->
+<div id="frModal" class="fixed inset-0 z-[60] hidden" role="dialog" aria-modal="true" aria-labelledby="frTitle">
+  <div class="absolute inset-0 bg-slate-900/40" data-fr-close="1"></div>
+  <div class="no-selfscroll absolute inset-x-0 bottom-0 top-10 mx-auto flex max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:inset-y-10 sm:rounded-2xl">
+    <div class="flex items-center gap-2 border-b border-slate-200 px-4 py-3">
+      <h3 id="frTitle" class="text-sm font-bold text-slate-800">📐 フォルダの構成ルール</h3>
+      <button class="ml-auto rounded-md px-2 py-1 text-slate-400 hover:bg-slate-100" data-fr-close="1" aria-label="閉じる">✕</button>
+    </div>
+    <div id="frBody" class="min-h-0 flex-1 overflow-y-auto bg-slate-50 p-3 text-sm leading-relaxed text-slate-700"></div>
+  </div>
+</div>
+
 <div id="errModal" class="fixed inset-0 z-40 hidden">
   <div class="absolute inset-0 bg-slate-900/40" data-err-close="1"></div>
   <div class="no-selfscroll absolute inset-x-0 bottom-0 top-10 mx-auto flex max-w-xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl sm:inset-y-12 sm:rounded-2xl">
@@ -4155,6 +4167,7 @@ const EX = {
       '<span class="mx-0.5 h-5 w-px bg-slate-200"></span>' +
       b('selMode', this.selMode ? '☑ 選択中' : '☐ 選択', 'タップで選べるようにする（スマホ）', false, this.selMode ? ' bg-indigo-100 font-semibold text-indigo-800' : '') +
       b('selAll', 'すべて選択', 'この中を全部選ぶ（Ctrl+A）', false) +
+      b('rules', '📐 ルール', 'フォルダの構成ルールと、ルールと違うフォルダを見る', false) +
       '<span id="exSelCount" class="px-1 text-[11px] text-slate-500">' + (n ? n + '件を選択中' : '') + '</span>' +
       '<label class="ml-auto flex items-center gap-1 text-xs text-slate-600">表示' +
         '<select id="exView" class="rounded-md border border-slate-300 bg-white px-1.5 py-1 text-xs">' +
@@ -4233,6 +4246,7 @@ const EX = {
       case 'delete': return this.remove();
       case 'selMode': this.selMode = !this.selMode; if (!this.selMode) this.clear(); renderProjects(); return;
       case 'selAll': return this.selectAll();
+      case 'rules': return openFolderRules();
     }
   }
 };
@@ -10066,10 +10080,64 @@ function renderFolderRuleGuide() {
   // 1階層目なら今ある組織、2階層目以降なら同じ親の中にあるフォルダを見せる（あるものを使ってもらう）
   const sib = folderChildren(parent).filter(p => p.id !== self).map(p => p.name).sort((a, b) => String(a).localeCompare(String(b), 'ja'));
   box.innerHTML =
-    '<p class="font-bold text-slate-700">📐 ' + level + '階層目' + (level <= 3 ? '＝' + lv.name + '（' + lv.note + '）' : '（ルールは3階層まで）') + '</p>' +
+    '<p class="flex items-center gap-2 font-bold text-slate-700"><span>📐 ' + level + '階層目' + (level <= 3 ? '＝' + lv.name + '（' + lv.note + '）' : '（ルールは3階層まで）') + '</span>' +
+      '<button type="button" id="pRuleOpen" class="ml-auto rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-normal text-indigo-700 hover:bg-indigo-50">ルールを見る</button></p>' +
     (level <= 3 ? '<p class="text-slate-500">例：' + esc(lv.ex) + '</p>' : '') +
     (sib.length ? '<p class="mt-1 text-slate-500">' + (parent ? 'この中に今あるもの' : '今ある組織') + '：' + sib.slice(0, 20).map(esc).join('・') + (sib.length > 20 ? ' ほか' + (sib.length - 20) : '') + '</p>' : '') +
     (issues.length ? '<ul class="mt-1.5 space-y-1">' + issues.map(i => '<li class="rounded bg-amber-50 px-2 py-1 text-amber-800 ring-1 ring-amber-200">⚠ ' + esc(i.text) + '</li>').join('') + '</ul>' : '');
+}
+
+/**
+ * 📐 フォルダの構成ルールを見せる（2026-12-04）
+ * ルールの説明に加えて「今ある組織」と「ルールと違うフォルダ」を、今のデータから作って出す。
+ * 違うフォルダを押すと、その場所を開いて選んだ状態にする（✂ 切り取り → 貼り付け・✏ 名前の変更で直せる）。
+ */
+function openFolderRules() {
+  const card = (title, body) => '<section class="mb-3 rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200"><h4 class="mb-1.5 text-sm font-bold text-slate-800">' + title + '</h4>' + body + '</section>';
+  const li = a => '<ul class="list-disc space-y-1 pl-5 text-[13px]">' + a.map(x => '<li>' + x + '</li>').join('') + '</ul>';
+  const tops = folderChildren('').slice().sort((a, b) => String(a.name).localeCompare(String(b.name), 'ja'));
+  // ルールと違うフォルダ（同じ名前のものは1組につき1回だけ出す）
+  const seenSame = {};
+  const bad = [];
+  // 深い場所にあるものから見る：同じ名前が2か所にあるとき、直す側（深い方）に印が付くように
+  S.projects.slice().sort((a, b) => folderPath(b.id).length - folderPath(a.id).length).forEach(p => {
+    const issues = folderRuleIssues(p.name, folderParent(p), p.id).filter(i => {
+      if (i.kind !== 'same') return true;
+      const k = folderKey(p.name); if (seenSame[k]) return false; seenSame[k] = true; return true;
+    });
+    if (issues.length) bad.push({ p: p, issues: issues });
+  });
+  bad.sort((a, b) => folderPathStr(a.p.id).localeCompare(folderPathStr(b.p.id), 'ja'));
+  $('#frBody').innerHTML =
+    card('考え方', li([
+      'フォルダ＝タスク・メモの<b>置き場所</b>。置き場所は<b>1つだけ</b>（主のフォルダ）',
+      'ほかの組織・フォルダにも関わるときは、タスクに <b>🏷 関連フォルダ（タグ）</b> を付ける（いくつでも）。そのフォルダを開くと「🏷 関連として付いているタスク」に出る',
+      'フォルダだけだと「どっちの下？」で迷って同じまとまりが2か所にでき、タグだけだと置き場所が決まらず散らかる。だから両方を使い分ける'
+    ])) +
+    card('ルール', '<ol class="list-decimal space-y-1.5 pl-5 text-[13px]">' +
+      '<li><b>1階層目＝組織</b>（誰の立場でやるか）。例：' + esc(FOLDER_LEVELS[0].ex) + '。主のフォルダは「その仕事の責任・報告先はどこか」で決める</li>' +
+      '<li><b>組織名は1階層目にしか置かない</b>。ほかの組織が絡むときはフォルダを作らず、タスクに 🏷 関連フォルダを付ける<br><span class="text-[12px] text-slate-500">例：人材ハイスクールの仕事として高田RACから受けた → 主＝上越人材ハイスクール › …、関連＝高田RAC（「上越人材ハイスクール › 高田RAC」は作らない）</span></li>' +
+      '<li><b>2階層目＝担当分野（終わりのないもの）</b>、<b>3階層目＝案件（終わりのあるもの）</b>。深さは3階層まで<br><span class="text-[12px] text-slate-500">例：上越人材ハイスクール › 補助金 › R8当初計画</span></li>' +
+      '<li><b>ルール・考え方は、それが効く組織の中に置く</b><br><span class="text-[12px] text-slate-500">例：あやかとのルール → 彩加 › ルール／自分のマイルール → プライベート › マイルール</span></li>' +
+      '<li><b>同じ名前のフォルダを2か所に作らない</b>（全角半角・ひらがなカタカナの違いも同じとみなす）</li>' +
+    '</ol><p class="mt-2 text-[12px] text-slate-500">フォルダを作る・名前を変える・移すときに、ルールと違えば理由を出して確かめます（止めはしません）。</p>') +
+    card('今ある組織（1階層目）' + tops.length + '件',
+      tops.length ? '<div class="flex flex-wrap gap-1.5">' + tops.map(p => '<button type="button" class="fr-go rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[12px] hover:bg-slate-50" data-fid="' + esc(p.id) + '">📁 ' + esc(p.name) + '</button>').join('') + '</div>' : '<p class="text-[12px] text-slate-400">まだありません</p>') +
+    card((bad.length ? '⚠ ルールと違うフォルダ ' + bad.length + '件' : '✅ ルールと違うフォルダはありません'),
+      bad.length ? '<p class="mb-1.5 text-[12px] text-slate-500">押すとその場所を開いて選んだ状態にします。✂ 切り取り → 貼り付け、✏ 名前の変更、🏷 関連フォルダに付け替える、などで直せます。</p>' +
+        '<div class="space-y-1.5">' + bad.slice(0, 60).map(b => '<button type="button" class="fr-fix block w-full rounded-lg bg-amber-50 px-2.5 py-1.5 text-left ring-1 ring-amber-200 hover:bg-amber-100" data-fid="' + esc(b.p.id) + '">' +
+          '<span class="block text-[13px] font-semibold text-slate-800">📁 ' + esc(folderPathStr(b.p.id)) + '</span>' +
+          b.issues.map(i => '<span class="block text-[11px] text-amber-800">⚠ ' + esc(i.text) + '</span>').join('') + '</button>').join('') +
+        (bad.length > 60 ? '<p class="text-[11px] text-slate-400">ほか ' + (bad.length - 60) + '件</p>' : '') + '</div>' : '') +
+    card('フォルダ画面の操作', li([
+      '選ぶ：PC はクリック（Ctrl で追加・Shift で範囲）、何もない所からドラッグで囲む。スマホは「☐ 選択」',
+      '開く：PC はダブルクリック・スマホはタップ。右クリック（スマホは長押し・⋯）でメニュー',
+      '移す：✂ 切り取り → 📋 貼り付け、またはドラッグ（別のタブの上で少し待つとそのタブへ）',
+      '左の 📌 ピン留め・⭐ よく使う、すべてのフォルダの並べ替え。上の「表示」でアイコン／一覧／詳細',
+      'キーボード：Ctrl+X／Ctrl+V／Ctrl+A／Delete／F2／Enter／Backspace／Esc'
+    ]));
+  HDR.show();
+  $('#frModal').classList.remove('hidden');
 }
 
 async function saveProject() {
@@ -10456,7 +10524,24 @@ const HDR = {
 /* =========================================================================
  * モーダル表示中はFAB（右下の＋）を隠す（誤タップ防止）
  * =======================================================================*/
-const MODAL_IDS = ['#modal', '#pmodal', '#cfgModal', '#acctModal', '#errModal', '#moreSheet', '#noticeModal'];
+const MODAL_IDS = ['#modal', '#pmodal', '#cfgModal', '#acctModal', '#errModal', '#moreSheet', '#noticeModal', '#frModal'];
+document.addEventListener('click', e => {
+  if (e.target.closest('#pRuleOpen')) { e.preventDefault(); openFolderRules(); return; }
+  if (e.target.closest('[data-fr-close]')) { $('#frModal').classList.add('hidden'); return; }
+  const go = e.target.closest('#frModal .fr-go, #frModal .fr-fix');
+  if (!go) return;
+  const p = S.projMap[go.dataset.fid];
+  $('#frModal').classList.add('hidden');
+  if (!p) return;
+  if (!$('#pmodal').classList.contains('hidden')) { $('#pmodal').classList.add('hidden'); PBASE = null; }
+  if (S.view !== 'projects') switchView('projects');
+  if (go.classList.contains('fr-go')) { EX.go(p.id); return; }
+  // ルールと違うフォルダ：入っている場所を開いて、そのフォルダを選んだ状態にする
+  EX.go(folderParent(p));
+  EX.sel = new Set(['folder:' + p.id]); EX.anchor = 'folder:' + p.id; EX.paint();
+  const el = document.querySelector('#projBody [data-sel="folder:' + p.id + '"]');
+  if (el) el.scrollIntoView({ block: 'center' });
+});
 
 function anyModalOpen() {
   return MODAL_IDS.some(sel => { const el = $(sel); return el && !el.classList.contains('hidden'); });
