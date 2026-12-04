@@ -13,6 +13,9 @@
   <script src="config.js"></script>
   <style>
     :root { --brand:#4f46e5; --done:#10B981; }
+    /* フォルダ画面（エクスプローラー風）：選んでいるもの。スマホは長押しで文字が選ばれずメニューが出るように */
+    .ex-on{ box-shadow:0 0 0 2px #6366f1 !important; background-color:#eef2ff !important; }
+    html.hdr-touch .ex-item{ -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
     /* ⚠️ body を height:100% にしてはいけない。
        position:sticky は「親要素の箱の中」でしか粘れないため、body の高さが
        画面1枚分に固定されていると、そこを過ぎた瞬間にヘッダーが一緒に流れていく。
@@ -668,6 +671,10 @@
             <div id="mProjHits" class="mb-1 hidden max-h-36 overflow-y-auto rounded-lg border border-slate-200 bg-white"></div>
             <div class="clr-wrap"><select id="mProject" class="inp"></select><button type="button" class="clr" data-clear="mProject" title="空欄にする" aria-label="空欄にする">×</button></div></div>
           <div><label class="lbl">重要度</label><div class="clr-wrap"><select id="mImportance" class="inp"><option value="">未設定</option><option value="高">高</option><option value="低">低</option></select><button type="button" class="clr" data-clear="mImportance" title="空欄にする" aria-label="空欄にする">×</button></div></div>
+          <div class="col-span-2"><label class="lbl">🏷 関連フォルダ（タグ） <span class="text-[10px] font-normal text-slate-400">ほかの組織・フォルダにも関わるとき。そのフォルダを開いたときにも出ます（閲覧権限には影響しません）</span></label>
+            <input id="mRelatedSearch" type="text" class="inp mb-1 py-1.5 text-xs" autocomplete="off" placeholder="フォルダ名で探して付ける（上の階層の名前でも・スペースで絞り込み）">
+            <div id="mRelated" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto"></div>
+            <p id="mRelatedNone" class="text-[11px] text-slate-400">付いていません</p></div>
           <div><label class="lbl">実行日</label><div class="clr-wrap"><input id="mExec" type="date" class="inp"><button type="button" class="clr" data-clear="mExec" title="空欄にする" aria-label="空欄にする">×</button></div>
             <p id="mCapWarn" class="mt-1 text-[11px] text-rose-600" hidden></p></div>
           <div id="mDueBox" data-ar="1"><label class="lbl">目標期限</label><div class="clr-wrap"><input id="mDue" type="date" class="inp"><button type="button" class="clr" data-clear="mDue" title="空欄にする" aria-label="空欄にする">×</button></div></div>
@@ -727,11 +734,8 @@
           <div id="mHistory" class="mt-3 hidden"></div>
         </div>
         <details id="mDetails" class="rounded-lg border border-slate-200 p-3">
-          <summary class="cursor-pointer text-xs font-medium text-slate-500">詳細設定（関連プロジェクト・親タスク・添付）</summary>
+          <summary class="cursor-pointer text-xs font-medium text-slate-500">詳細設定（親タスク・添付）</summary>
           <div class="mt-3 grid grid-cols-2 gap-3">
-            <div class="col-span-2" data-ar="1"><label class="lbl">関連プロジェクト <span class="text-[10px] font-normal text-slate-400">（主プロジェクト以外にも関わるとき。閲覧権限には影響しません）</span></label>
-              <input id="mRelatedSearch" type="text" class="inp mb-1 py-1.5 text-xs" autocomplete="off" placeholder="プロジェクト名で絞り込み">
-              <div id="mRelated" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto"></div></div>
             <div data-ar="1"><label class="lbl">親タスクID</label><input id="mParent" class="inp"></div>
             <div data-ar="1"><label class="lbl">関連タスクID</label><input id="mLinked" class="inp" placeholder="根回し・復習の元タスク"></div>
             <div class="col-span-2"><label class="lbl">添付資料</label>
@@ -774,7 +778,8 @@
         <div id="pParentList" class="max-h-52 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1"></div>
         <p id="pParentNow" class="mt-1 text-[11px] text-slate-600"></p>
         <select id="pParent" class="hidden" aria-hidden="true" tabindex="-1"></select>
-        <p class="mt-1 text-[11px] text-slate-400">フォルダの中にフォルダを何段でも入れられます。親フォルダの参加者は、この中も見られます。</p></div>
+        <p class="mt-1 text-[11px] text-slate-400">親フォルダの参加者は、この中も見られます。</p></div>
+      <div id="pRuleGuide" class="rounded-lg bg-slate-50 p-2.5 text-[11px] leading-relaxed text-slate-600 ring-1 ring-slate-200"></div>
       <div class="grid grid-cols-2 gap-3">
         <div><label class="lbl">開始日</label><input id="pStart" type="date" class="inp"></div>
         <div><label class="lbl">終了日</label><input id="pEnd" type="date" class="inp"></div>
@@ -3004,10 +3009,11 @@ function buildExtraSelects() {
   if (pl) pl.innerHTML = '<option value="">（場所を選ぶ）</option>' +
     placesList().map(x => '<option value="' + esc(x.id) + '">📍 ' + esc(x.name) + '</option>').join('');
   const rel = $('#mRelated');
-  if (rel) rel.innerHTML = S.projects.map(p =>
-    '<label class="cursor-pointer"><input type="checkbox" class="peer sr-only" value="' + esc(p.id) + '">' +
+  if (rel) rel.innerHTML = S.projects.map(p => ({ p: p, path: folderPath(p.id).join(' › ') }))
+    .sort((a, b) => a.path.localeCompare(b.path, 'ja')).map(x =>
+    '<label class="cursor-pointer" title="' + esc(x.path) + '"><input type="checkbox" class="peer sr-only" value="' + esc(x.p.id) + '">' +
     '<span class="inline-block rounded-full border border-slate-300 px-2.5 py-1 text-[11px] peer-checked:border-indigo-500 peer-checked:bg-indigo-50 peer-checked:text-indigo-700">' +
-    esc(p.name) + '</span></label>').join('');
+    '🏷 ' + esc(x.path) + '</span></label>').join('');
   $('#mLocation').innerHTML = (S.options.location || ['デスク/特定場所', 'どこでも']).filter(Boolean)
     .map(v => '<option value="' + esc(v) + '">' + esc(v) + '</option>').join('');
 }
@@ -3042,6 +3048,7 @@ function restoreForm(snap) {
     const box = document.getElementById(id);
     if (box) box.querySelectorAll('input').forEach(c => { c.checked = snap.chk[id].indexOf(c.value) >= 0; });
   });
+  if ($('#mRelatedSearch')) filterRelatedChips($('#mRelatedSearch').value);   // 作り直した関連フォルダの表示をそろえる
 }
 
 function buildSelects() {
@@ -3282,7 +3289,8 @@ function filtered(extra) {
     if (!matchTerms(t.name + SEARCH_SEP + t.memo, qTerms)) return false;
 
     // フォルダで絞り込むと、その中のフォルダに入っているタスクも含める
-    if (selPSet && !(selPSet[t.project] || (!t.project && selPSet.__none))) return false;
+    // 2026-12：関連フォルダ（タグ）にそのフォルダが付いているものも含める
+    if (selPSet && !(selPSet[t.project] || (!t.project && selPSet.__none) || (t.relatedProjects || []).some(id => selPSet[id]))) return false;
 
     if (!has('gtd', t.gtd)) return false;
 
@@ -3671,7 +3679,7 @@ function folderTreeHtml(selId, terms) {
     const isOpen = !!(show || open[p.id]);
     const n = openCount(p.id);
     return '<li>' +
-      '<div class="ft-row fold-drop flex items-center gap-1 rounded py-0.5 pr-1 ' + (p.id === selId ? 'bg-indigo-100 text-indigo-900' : 'hover:bg-slate-100') + (S.clip && S.clip.kind === 'folder' && S.clip.id === p.id ? ' opacity-50' : '') + '" draggable="true" data-drag="folder:' + esc(p.id) + '" data-drop="' + esc(p.id) + '">' +
+      '<div class="ft-row fold-drop flex items-center gap-1 rounded py-0.5 pr-1 ' + (p.id === selId ? 'bg-indigo-100 text-indigo-900' : 'hover:bg-slate-100') + (EX.isCut('folder', p.id) ? ' opacity-50' : '') + '" data-ctx="folder:' + esc(p.id) + '" draggable="true" data-drag="folder:' + esc(p.id) + '" data-drop="' + esc(p.id) + '">' +
         (kids.length
           ? '<button type="button" class="ft-tog flex h-4 w-4 shrink-0 items-center justify-center border border-slate-400 bg-white text-[11px] leading-none text-slate-600" data-fid="' + esc(p.id) + '" aria-label="' + (isOpen ? '閉じる' : '開く') + '">' + (isOpen ? '−' : '＋') + '</button>'
           : '<span class="inline-block h-4 w-4 shrink-0"></span>') +
@@ -3699,31 +3707,429 @@ function folderTreeHtml(selId, terms) {
  *   ・✂ 切り取り → 移したい先を開いて「📋 ここに貼り付け」（スマホでも使える）
  * フォルダを自分の中（子・孫）へは入れられない（輪になるため）。サーバーでも同じ確認をする。
  */
-async function moveToFolder(kind, id, target) {
+async function moveToFolder(kind, id, target, opts) {
   const to = target || '';
+  const quiet = !!(opts && opts.quiet);
   if (kind === 'folder') {
     const p = S.projMap[id];
     if (!p) return false;
     if (to === id || folderSubtree(id)[to]) { toast('フォルダを自分の中には入れられません', 'warn'); return false; }
-    if (folderParent(p) === to) { toast('もうそのフォルダに入っています'); return false; }
+    if (folderParent(p) === to) { if (!quiet) toast('もうそのフォルダに入っています'); return false; }
+    const issues = folderRuleIssues(p.name, to, id).filter(i => i.kind !== 'same');   // 名前は変わらないので、移すときは階層と組織名だけ見る
+    if (issues.length && !confirm('「' + p.name + '」を「' + (to ? folderPathStr(to) : 'いちばん上') + '」へ移すと、フォルダのルールと違うところがあります。\n\n' +
+        issues.map(i => '・' + i.text).join('\n\n') + '\n\nこのまま移しますか？')) return false;
     const before = p.parent || '';
-    p.parent = to; renderProjects();
-    try { await api.saveProject({ id: id, parent: to }); toast('📁「' + p.name + '」を「' + (to ? S.projMap[to].name : 'いちばん上') + '」へ移しました'); saveCache(); return true; }
+    p.parent = to; if (!quiet) renderProjects();
+    try { await api.saveProject({ id: id, parent: to }); if (!quiet) toast('📁「' + p.name + '」を「' + (to ? S.projMap[to].name : 'いちばん上') + '」へ移しました'); saveCache(); return true; }
     catch (e) { p.parent = before; renderProjects(); toast('移せませんでした: ' + (e.message || e), 'err'); return false; }
   }
   const t = S.tasks.find(x => x.id === id);
   if (!t) return false;
-  if ((t.project || '') === to) { toast('もうそのフォルダに入っています'); return false; }
+  if ((t.project || '') === to) { if (!quiet) toast('もうそのフォルダに入っています'); return false; }
   t.project = to;
   localSave(t);                                         // 送るのは「フォルダ」の項目だけ（変えた項目だけ送る）
-  renderProjects();
-  toast('📄「' + t.name + '」を「' + (to ? S.projMap[to].name : 'フォルダなし') + '」へ移しました');
+  if (!quiet) { renderProjects(); toast('📄「' + t.name + '」を「' + (to ? S.projMap[to].name : 'フォルダなし') + '」へ移しました'); }
   return true;
 }
 
+/**
+ * フォルダ画面：ほかのフォルダが主だが、このフォルダが「関連フォルダ（タグ）」に付いているタスク（2026-12）
+ * 例：主＝上越人材ハイスクール › 補助金、関連＝高田RAC → 高田RAC を開くとここに出る。
+ */
+function relatedHereHtml(here) {
+  const list = S.tasks.filter(t => t.status !== 'Done' && t.project !== here && (t.relatedProjects || []).indexOf(here) >= 0).sort(sorter());
+  if (!list.length) return '';
+  const shown = list.slice(0, 200);
+  return '<h3 class="mb-1 mt-4 text-xs font-bold text-slate-500">🏷 関連として付いているタスク・メモ（' + list.length + '件）</h3>' +
+    '<div class="space-y-1">' + shown.map(t =>
+      '<div class="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-slate-100">' +
+        '<span class="min-w-0 flex-1 cursor-pointer truncate text-xs open-task" data-id="' + esc(t.id) + '">' +
+          (isAreaLike(t.gtd) ? '🗒 ' : '') + (t.importance === '高' ? '🚩 ' : '') + (t.repeatRule ? '🔁 ' : '') + esc(t.name) + '</span>' +
+        '<span class="max-w-[45%] shrink-0 truncate rounded bg-slate-100 px-1.5 text-[10px] text-slate-500" title="主のフォルダ">📁 ' + esc(t.project ? folderPath(t.project).join(' › ') : 'フォルダなし') + '</span>' +
+        '<button class="rel-off shrink-0 rounded px-1 text-[11px] text-slate-400 hover:bg-slate-100" data-id="' + esc(t.id) + '" data-pid="' + esc(here) + '" title="このフォルダの関連タグを外す">✕</button>' +
+      '</div>').join('') +
+    (list.length > shown.length ? '<p class="py-1 text-[11px] text-slate-400">ほか ' + (list.length - shown.length) + '件</p>' : '') + '</div>';
+}
+
+/* =========================================================================
+ * フォルダ画面をエクスプローラーのように（2026-12-04）
+ * -------------------------------------------------------------------------
+ * ・タブ：フォルダを複数のタブで同時に開ける（端末に覚える）。＋で新しいタブ、×で閉じる
+ * ・選ぶ：PC はクリックで選択（Ctrl で追加・Shift で範囲）、ダブルクリックで開く。
+ *         スマホはタップで開く（今までどおり）。「☑ 選択」を押すとタップで選べる
+ * ・右クリック（スマホは長押し・または ⋯ ボタン）でメニュー：開く／新しいタブで開く／切り取り／
+ *   ここに貼り付け／名前の変更／削除／新規フォルダ／新規タスク
+ * ・上のボタン列（リボン）：＋フォルダ／＋タスク／✂切り取り／📋貼り付け／✏名前の変更／🗑削除／☑選択
+ * ・キーボード（PC）：Ctrl+X 切り取り・Ctrl+V 貼り付け・Delete 削除・F2 名前の変更・Enter 開く・
+ *   Backspace／Alt+↑ 上の階層へ・Ctrl+A すべて選択・Esc 選択をやめる
+ * 切り取りは「移動」。貼り付けた先へフォルダ・タスクを中身ごと移す（コピーはしない）。
+ * =======================================================================*/
+const EX = {
+  KEY: 'gtdFolderTabs_v1',
+  sel: new Set(),          // 'folder:ID' / 'task:ID'
+  anchor: '',              // Shift で範囲選択する起点
+  selMode: false,          // スマホ：タップで選ぶモード
+  tabs: null, active: 0,
+
+  touch() {
+    try { return document.documentElement.classList.contains('hdr-touch') || window.matchMedia('(pointer: coarse)').matches; } catch (e) { return false; }
+  },
+  /* ---------- タブ ---------- */
+  loadTabs() {
+    if (this.tabs) return;
+    try {
+      const o = JSON.parse(localStorage.getItem(this.KEY) || 'null');
+      if (o && Array.isArray(o.tabs) && o.tabs.length) {
+        this.tabs = o.tabs.slice(0, 12).map(x => ({ at: String(x.at || '') }));
+        this.active = Math.max(0, Math.min(Number(o.active) || 0, this.tabs.length - 1));
+        const at = this.tabs[this.active].at;
+        if (!S.folderAt && at && S.projMap[at]) S.folderAt = at;         // 前回開いていた場所から
+      }
+    } catch (e) {}
+    if (!this.tabs) { this.tabs = [{ at: S.folderAt || '' }]; this.active = 0; }
+  },
+  saveTabs() { try { localStorage.setItem(this.KEY, JSON.stringify({ tabs: this.tabs, active: this.active })); } catch (e) {} },
+  /** パンくず・ツリーなどで移動したら、今のタブの場所も変える */
+  syncTab() {
+    this.loadTabs();
+    this.tabs.forEach(t => { if (t.at && !S.projMap[t.at]) t.at = ''; });   // 消えたフォルダは「すべて」へ
+    const t = this.tabs[this.active];
+    if (t.at !== (S.folderAt || '')) { t.at = S.folderAt || ''; this.saveTabs(); }
+  },
+  go(at) { S.folderAt = at || ''; S.projQ = ''; this.clear(); renderProjects(); NAV.push(); },
+  newTab(at) {
+    this.loadTabs();
+    if (this.tabs.length >= 12) { toast('タブは12個までです', 'warn'); return; }
+    this.tabs.push({ at: at || '' }); this.active = this.tabs.length - 1; this.saveTabs();
+    this.go(at);
+  },
+  switchTab(i) {
+    if (!this.tabs[i] || i === this.active) return;
+    this.active = i; this.saveTabs(); this.go(this.tabs[i].at);
+  },
+  closeTab(i) {
+    if (!this.tabs[i]) return;
+    if (this.tabs.length === 1) { this.tabs[0].at = ''; this.saveTabs(); this.go(''); return; }
+    this.tabs.splice(i, 1);
+    if (this.active >= this.tabs.length || i < this.active) this.active = Math.max(0, this.active - (i < this.active ? 1 : 0));
+    if (this.active >= this.tabs.length) this.active = this.tabs.length - 1;
+    this.saveTabs(); this.go(this.tabs[this.active].at);
+  },
+  tabsHtml() {
+    this.loadTabs();
+    const name = at => at && S.projMap[at] ? (S.projMap[at].name || '（名称未設定）') : 'すべて';
+    return '<div class="ex-tabs flex items-end gap-1 overflow-x-auto border-b border-slate-300" role="tablist">' +
+      this.tabs.map((t, i) => '<div class="ex-tab flex shrink-0 items-center gap-0.5 rounded-t-lg px-1 ' +
+          (i === this.active ? '-mb-px border border-b-white border-slate-300 bg-white font-semibold text-slate-800' : 'bg-slate-100 text-slate-500 hover:bg-slate-200') + '">' +
+          '<button type="button" class="ex-tab-go fold-drop max-w-[10rem] truncate rounded px-1.5 py-1 text-xs" role="tab" aria-selected="' + (i === this.active) + '" data-tab="' + i + '" data-drop="' + esc(t.at) + '">' + (t.at ? '📁 ' : '🗂 ') + esc(name(t.at)) + '</button>' +
+          (this.tabs.length > 1 ? '<button type="button" class="ex-tab-x rounded px-1 text-[11px] text-slate-400 hover:bg-slate-300 hover:text-slate-700" data-tab="' + i + '" aria-label="タブを閉じる" title="タブを閉じる">×</button>' : '') +
+        '</div>').join('') +
+      '<button type="button" class="ex-tab-new mb-0.5 shrink-0 rounded px-2 py-0.5 text-sm text-slate-500 hover:bg-slate-200" title="新しいタブ（今のフォルダを開く）" aria-label="新しいタブ">＋</button>' +
+    '</div>';
+  },
+  /* ---------- 選択 ---------- */
+  key(kind, id) { return kind + ':' + id; },
+  parse(k) { const i = String(k).indexOf(':'); return { kind: k.slice(0, i), id: k.slice(i + 1) }; },
+  exists(it) { return it.kind === 'folder' ? !!S.projMap[it.id] : S.tasks.some(t => t.id === it.id); },
+  items() { return Array.from(this.sel).map(k => this.parse(k)).filter(it => this.exists(it)); },
+  clear() { this.sel.clear(); this.anchor = ''; },
+  isSel(kind, id) { return this.sel.has(this.key(kind, id)); },
+  isCut(kind, id) { return !!(S.clip && (S.clip.items || []).some(x => x.kind === kind && x.id === id)); },
+  /** 画面に並んでいる順（Shift の範囲選択用） */
+  order() { return $$('#projBody [data-sel]').map(el => el.dataset.sel); },
+  pick(k, how) {
+    if (how === 'toggle') { if (this.sel.has(k)) this.sel.delete(k); else this.sel.add(k); this.anchor = k; }
+    else if (how === 'range' && this.anchor) {
+      const o = this.order(), a = o.indexOf(this.anchor), b = o.indexOf(k);
+      if (a >= 0 && b >= 0) { this.sel.clear(); o.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(x => this.sel.add(x)); }
+    } else { this.sel.clear(); this.sel.add(k); this.anchor = k; }
+    this.paint();
+  },
+  selectAll() { this.sel.clear(); this.order().forEach(k => this.sel.add(k)); this.paint(); },
+  /** 選択の見た目だけ塗り直す（全体を描き直さない＝ダブルクリックが効くように） */
+  paint() {
+    $$('#projBody [data-sel]').forEach(el => {
+      const on = this.sel.has(el.dataset.sel);
+      el.classList.toggle('ex-on', on);
+      el.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    const n = this.items().length;
+    $$('#projTools [data-ex]').forEach(b => {
+      const a = b.dataset.ex;
+      if (a === 'cut' || a === 'delete') b.disabled = !n;
+      if (a === 'rename') b.disabled = n !== 1;
+      if (a === 'paste') b.disabled = !(S.clip && (S.clip.items || []).length);
+    });
+    const c = $('#exSelCount');
+    if (c) c.textContent = n ? n + '件を選択中' : '';
+  },
+  /* ---------- 操作 ---------- */
+  open(it) {
+    if (!it) return;
+    if (it.kind === 'folder') this.go(it.id); else openTask(it.id);
+  },
+  cut(items) {
+    const list = (items || this.items()).filter(it => this.exists(it));
+    if (!list.length) return;
+    S.clip = { items: list.map(it => ({ kind: it.kind, id: it.id })) };
+    renderProjects();
+    toast('✂ ' + list.length + '件を切り取りました。移したい先のフォルダを開いて「📋 貼り付け」（Ctrl+V）');
+  },
+  /** まとめて移す（貼り付け・複数選んだままのドラッグ）。移せなかったものを返す */
+  async moveItems(list, to) {
+    let moved = 0;
+    const keep = [];
+    for (const it of list) {
+      if (!this.exists(it)) continue;
+      const ok = await moveToFolder(it.kind, it.id, to || '', { quiet: true });
+      if (ok) moved++; else keep.push(it);
+    }
+    this.clear(); renderProjects(); saveCache();
+    if (moved) toast('📋 ' + moved + '件を「' + (to ? S.projMap[to].name : 'いちばん上') + '」へ移しました' + (keep.length ? '（' + keep.length + '件は移せませんでした）' : ''));
+    return keep;
+  },
+  async paste(target) {
+    const clip = S.clip; if (!clip || !(clip.items || []).length) { toast('切り取ったものがありません'); return; }
+    S.clip = null;
+    const keep = await this.moveItems(clip.items, target || '');
+    if (keep.length) { S.clip = { items: keep }; renderProjects(); }   // 移せなかった分は切り取りのまま残す
+  },
+  async rename(it) {
+    it = it || this.items()[0];
+    if (!it) return;
+    if (it.kind === 'folder') {
+      const p = S.projMap[it.id];
+      const v = prompt('フォルダの新しい名前', p.name || '');
+      if (v === null) return;
+      const name = v.trim();
+      if (!name || name === p.name) return;
+      const issues = folderRuleIssues(name, folderParent(p), p.id);
+      if (issues.length && !confirm('フォルダのルールと違うところがあります。\n\n' + issues.map(i => '・' + i.text).join('\n\n') + '\n\nこのまま名前を変えますか？')) return;
+      const before = p.name;
+      p.name = name; renderProjects();
+      try { await api.saveProject({ id: p.id, name: name }); buildSelects(); saveCache(); toast('✏ 名前を「' + name + '」に変えました'); }
+      catch (e) { p.name = before; renderProjects(); toast('名前を変えられませんでした: ' + (e.message || e), 'err'); }
+    } else {
+      const t = S.tasks.find(x => x.id === it.id);
+      const v = prompt('タスクの新しい名前', t.name || '');
+      if (v === null) return;
+      const name = v.trim();
+      if (!name || name === t.name) return;
+      t.name = name; localSave(t); renderProjects();
+      toast('✏ 名前を変えました');
+    }
+  },
+  async remove(items) {
+    const list = (items || this.items()).filter(it => this.exists(it));
+    if (!list.length) return;
+    const folders = list.filter(it => it.kind === 'folder'), tasks = list.filter(it => it.kind === 'task');
+    const one = list.length === 1 ? (folders.length ? '📁「' + S.projMap[folders[0].id].name + '」' : '📄「' + S.tasks.find(t => t.id === tasks[0].id).name + '」') : '';
+    const msg = (one || '選んだ ' + list.length + '件（フォルダ ' + folders.length + '・タスク ' + tasks.length + '）') + 'を削除します。\n\n' +
+      (folders.length ? '・フォルダの中のタスクは消えません（フォルダ欄が空になります）。中のフォルダは1つ上へ移します\n' : '') +
+      (tasks.length ? '・タスクは削除されます\n' : '') + '・元に戻せません\n\n削除してよろしいですか？';
+    if (!confirm(msg)) return;
+    busy(true, '削除中…');
+    let ng = 0;
+    try {
+      for (const it of folders) {
+        const p = S.projMap[it.id]; if (!p) continue;
+        const up = folderParent(p);
+        try { await api.deleteProject(it.id); }
+        catch (e) { if (!/見つかりません/.test(String(e.message || e))) { ng++; continue; } }
+        folderChildren(it.id).forEach(c => { c.parent = up; });
+        if (S.folderAt === it.id) S.folderAt = up;
+        S.projects = S.projects.filter(x => x.id !== it.id);
+        delete S.projMap[it.id];
+        S.tasks.forEach(t => { if (t.project === it.id) t.project = ''; });
+        S.f.project = (S.f.project || []).filter(x => x !== it.id);
+      }
+      tasks.forEach(it => {
+        S.tasks = S.tasks.filter(t => t.id !== it.id);
+        if (String(it.id).indexOf('tmp_') === 0) { Q.ids = Q.ids.filter(x => x.id !== it.id); Q.persist(); renderSyncState(); }
+        else Q.push(it.id, 'delete');
+      });
+    } finally { busy(false); }
+    this.clear(); buildSelects(); saveCache(); renderCurrent();
+    toast('🗑 ' + (list.length - ng) + '件を削除しました' + (ng ? '（' + ng + '件は削除できませんでした）' : ''));
+  },
+  newFolder(target) { openProject('', { parent: target === undefined ? (S.folderAt || '') : target }); },
+  newTask(target) { openTask(null, { preset: { project: target === undefined ? (S.folderAt || '') : target } }); },
+  /* ---------- リボン（上のボタン列） ---------- */
+  barHtml(here) {
+    const n = this.items().length, canPaste = !!(S.clip && (S.clip.items || []).length);
+    const b = (act, label, title, dis, extra) => '<button type="button" class="ex-btn rounded-md px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-30' + (extra || '') + '" data-ex="' + act + '" title="' + title + '"' + (dis ? ' disabled' : '') + '>' + label + '</button>';
+    return '<div class="ex-bar flex flex-wrap items-center gap-0.5 rounded-lg bg-white p-1 shadow-sm ring-1 ring-slate-200">' +
+      b('up', '⬆ 上へ', '上の階層へ（Backspace）', !here) +
+      '<span class="mx-0.5 h-5 w-px bg-slate-200"></span>' +
+      '<button id="projNew" type="button" class="rounded-md bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700" title="この中に新しいフォルダ">＋ フォルダ</button>' +
+      '<button id="foldTaskNew" type="button" class="rounded-md px-2 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50" title="この中に新しいタスク">＋ タスク</button>' +
+      '<span class="mx-0.5 h-5 w-px bg-slate-200"></span>' +
+      b('cut', '✂ 切り取り', '選んだものを切り取る（Ctrl+X）', !n) +
+      b('paste', '📋 貼り付け', '切り取ったものをこのフォルダへ移す（Ctrl+V）', !canPaste) +
+      b('rename', '✏ 名前の変更', '名前を変える（F2）', n !== 1) +
+      b('delete', '🗑 削除', '選んだものを削除（Delete）', !n, ' text-rose-600') +
+      '<span class="mx-0.5 h-5 w-px bg-slate-200"></span>' +
+      b('selMode', this.selMode ? '☑ 選択中' : '☐ 選択', 'タップで選べるようにする（スマホ）', false, this.selMode ? ' bg-indigo-100 font-semibold text-indigo-800' : '') +
+      b('selAll', 'すべて選択', 'この中を全部選ぶ（Ctrl+A）', false) +
+      '<span id="exSelCount" class="px-1 text-[11px] text-slate-500">' + (n ? n + '件を選択中' : '') + '</span>' +
+    '</div>';
+  },
+  /* ---------- 右クリックメニュー ---------- */
+  menu(x, y, it) {
+    let m = $('#exMenu');
+    if (!m) { m = document.createElement('div'); m.id = 'exMenu'; m.setAttribute('role', 'menu'); m.className = 'fixed z-[70] hidden min-w-[13rem] rounded-lg bg-white py-1 text-sm shadow-xl ring-1 ring-slate-200'; document.body.appendChild(m); }
+    const here = S.folderAt || '';
+    const canPaste = !!(S.clip && (S.clip.items || []).length);
+    const n = this.items().length;
+    const row = (act, label, key, dis, danger) => '<button type="button" role="menuitem" class="ex-mi flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-indigo-50 disabled:opacity-30' + (danger ? ' text-rose-600' : ' text-slate-700') + '" data-mi="' + act + '"' + (dis ? ' disabled' : '') + '><span class="flex-1">' + label + '</span>' + (key ? '<span class="text-[10px] text-slate-400">' + key + '</span>' : '') + '</button>';
+    const sep = '<div class="my-1 h-px bg-slate-100"></div>';
+    let html = '';
+    if (it && it.kind === 'folder') {
+      const nm = (S.projMap[it.id] || {}).name || '';
+      html = '<p class="truncate px-3 pb-1 pt-0.5 text-[10px] text-slate-400">📁 ' + esc(n > 1 ? n + '件を選択中' : nm) + '</p>' +
+        row('open', '開く', 'Enter', n > 1) + row('newtab', '新しいタブで開く', '', n > 1) + sep +
+        row('cut', '✂ 切り取り', 'Ctrl+X') + row('pasteInto', '📋 この中に貼り付け', '', !canPaste || n > 1) + sep +
+        row('newFolderIn', '＋ この中に新しいフォルダ', '', n > 1) + row('newTaskIn', '＋ この中に新しいタスク', '', n > 1) + sep +
+        row('rename', '✏ 名前の変更', 'F2', n > 1) + row('props', '⚙ フォルダの設定', '', n > 1) + row('delete', '🗑 削除', 'Delete', false, true);
+    } else if (it && it.kind === 'task') {
+      html = '<p class="truncate px-3 pb-1 pt-0.5 text-[10px] text-slate-400">📄 ' + esc(n > 1 ? n + '件を選択中' : ((S.tasks.find(t => t.id === it.id) || {}).name || '')) + '</p>' +
+        row('open', '開く（編集）', 'Enter', n > 1) + sep +
+        row('cut', '✂ 切り取り', 'Ctrl+X') + row('rename', '✏ 名前の変更', 'F2', n > 1) + row('delete', '🗑 削除', 'Delete', false, true);
+    } else {
+      html = '<p class="truncate px-3 pb-1 pt-0.5 text-[10px] text-slate-400">' + esc(here ? folderPathStr(here) : 'すべて（いちばん上）') + '</p>' +
+        row('newFolder', '＋ 新しいフォルダ') + row('newTask', '＋ 新しいタスク') + sep +
+        row('paste', '📋 貼り付け', 'Ctrl+V', !canPaste) + row('selAll', 'すべて選択', 'Ctrl+A') + sep +
+        row('newtabHere', 'このフォルダを新しいタブで開く') + (here ? row('props', '⚙ このフォルダの設定') : '');
+    }
+    m.innerHTML = html;
+    m.dataset.kind = it ? it.kind : ''; m.dataset.id = it ? it.id : '';
+    m.classList.remove('hidden');
+    this.menuY = window.scrollY;                       // 少しのスクロール（スマホのヘッダーの出入りなど）では閉じない
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = Math.max(4, Math.min(x, window.innerWidth - w - 4)) + 'px';
+    m.style.top = Math.max(4, Math.min(y, window.innerHeight - h - 4)) + 'px';
+    const first = m.querySelector('.ex-mi:not([disabled])'); if (first) first.focus();
+  },
+  hideMenu() { const m = $('#exMenu'); if (m) m.classList.add('hidden'); },
+  async doMenu(act) {
+    const m = $('#exMenu');
+    const it = m && m.dataset.kind ? { kind: m.dataset.kind, id: m.dataset.id } : null;
+    this.hideMenu();
+    const here = S.folderAt || '';
+    switch (act) {
+      case 'open': return this.open(it);
+      case 'newtab': return this.newTab(it.id);
+      case 'newtabHere': return this.newTab(here);
+      case 'cut': return this.cut();
+      case 'paste': return this.paste(here);
+      case 'pasteInto': return this.paste(it.id);
+      case 'rename': return this.rename(it);
+      case 'delete': return this.remove();
+      case 'newFolder': return this.newFolder(here);
+      case 'newTask': return this.newTask(here);
+      case 'newFolderIn': return this.newFolder(it.id);
+      case 'newTaskIn': return this.newTask(it.id);
+      case 'selAll': return this.selectAll();
+      case 'props': return openProject(it && it.kind === 'folder' ? it.id : here);
+    }
+  },
+  async doBar(act) {
+    switch (act) {
+      case 'up': { const p = S.projMap[S.folderAt]; if (p) this.go(folderParent(p)); return; }
+      case 'cut': return this.cut();
+      case 'paste': return this.paste(S.folderAt || '');
+      case 'rename': return this.rename();
+      case 'delete': return this.remove();
+      case 'selMode': this.selMode = !this.selMode; if (!this.selMode) this.clear(); renderProjects(); return;
+      case 'selAll': return this.selectAll();
+    }
+  }
+};
+
+/** フォルダ画面の操作（クリック・ダブルクリック・右クリック・キーボード）をまとめて受ける */
+function initExplorer() {
+  const body = $('#projBody'), tools = $('#projTools');
+  if (!body || body.dataset.ex) return;
+  body.dataset.ex = '1';
+  const itemOf = el => { const x = el && el.closest && el.closest('[data-sel],[data-ctx]'); return x ? EX.parse(x.dataset.sel || x.dataset.ctx) : null; };
+  const isCtl = el => !!(el.closest && el.closest('button,a,input,select,textarea,label,summary'));
+
+  // クリック：PC は選ぶ（開くのはダブルクリック）。スマホは「☑ 選択」のときだけ選ぶ
+  body.addEventListener('click', e => {
+    const more = e.target.closest('.ex-more');
+    if (more) {
+      e.stopPropagation(); e.preventDefault();
+      const it = EX.parse(more.dataset.item);
+      if (!EX.isSel(it.kind, it.id)) EX.pick(EX.key(it.kind, it.id));
+      const r = more.getBoundingClientRect();
+      EX.menu(r.left, r.bottom + 2, it);
+      return;
+    }
+    const el = e.target.closest('[data-sel]');
+    if (!el || isCtl(e.target)) { if (!el && !isCtl(e.target) && !EX.touch() && EX.sel.size) { EX.clear(); EX.paint(); } return; }
+    if (EX.touch() && !EX.selMode) return;                         // スマホ：今までどおりタップで開く
+    e.stopPropagation(); e.preventDefault();
+    EX.pick(el.dataset.sel, EX.selMode ? 'toggle' : (e.shiftKey ? 'range' : (e.ctrlKey || e.metaKey) ? 'toggle' : 'one'));
+  }, true);
+  body.addEventListener('dblclick', e => {
+    const el = e.target.closest('[data-sel]');
+    if (!el || isCtl(e.target)) return;
+    e.preventDefault();
+    EX.open(EX.parse(el.dataset.sel));
+  });
+  // 右クリック（スマホの長押しも Chrome ではここに来る）
+  body.addEventListener('contextmenu', e => {
+    if (e.target.closest('input,textarea,select')) return;
+    e.preventDefault();
+    const it = itemOf(e.target);
+    if (it && !EX.isSel(it.kind, it.id)) EX.pick(EX.key(it.kind, it.id));
+    if (!it && EX.sel.size) { EX.clear(); EX.paint(); }
+    EX.menu(e.clientX, e.clientY, it);
+  });
+  document.addEventListener('click', e => {
+    const mi = e.target.closest('#exMenu .ex-mi');
+    if (mi) { e.preventDefault(); EX.doMenu(mi.dataset.mi); return; }
+    if (!e.target.closest('#exMenu')) EX.hideMenu();
+  });
+  window.addEventListener('scroll', () => { if (Math.abs(window.scrollY - (EX.menuY || 0)) > 40) EX.hideMenu(); }, { passive: true });
+  // タブ・リボン
+  tools.addEventListener('click', e => {
+    const tg = e.target.closest('.ex-tab-go'); if (tg) { EX.switchTab(Number(tg.dataset.tab)); return; }
+    const tx = e.target.closest('.ex-tab-x'); if (tx) { EX.closeTab(Number(tx.dataset.tab)); return; }
+    if (e.target.closest('.ex-tab-new')) { EX.newTab(S.folderAt || ''); return; }
+    const b = e.target.closest('[data-ex]'); if (b && !b.disabled) { EX.doBar(b.dataset.ex); }
+  });
+  // タブの中クリックで閉じる（ブラウザと同じ）
+  tools.addEventListener('auxclick', e => { const t = e.target.closest('.ex-tab-go'); if (t && e.button === 1) { e.preventDefault(); EX.closeTab(Number(t.dataset.tab)); } });
+  // キーボード（PC）
+  document.addEventListener('keydown', e => {
+    const m = $('#exMenu');
+    if (e.key === 'Escape' && m && !m.classList.contains('hidden')) { EX.hideMenu(); return; }
+    if (S.view !== 'projects' || anyModalOpen()) return;
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key;
+    const one = EX.items().length === 1 ? EX.items()[0] : null;
+    let done = true;
+    if (mod && (k === 'x' || k === 'X')) EX.cut();
+    else if (mod && (k === 'v' || k === 'V')) EX.paste(S.folderAt || '');
+    else if (mod && (k === 'a' || k === 'A')) EX.selectAll();
+    else if (k === 'Delete') EX.remove();
+    else if (k === 'F2' && one) EX.rename(one);
+    else if (k === 'Enter' && one) EX.open(one);
+    else if ((k === 'Backspace' || (e.altKey && k === 'ArrowUp')) && S.folderAt) EX.go(folderParent(S.projMap[S.folderAt]));
+    else if (k === 'Escape' && (EX.sel.size || S.clip)) { if (EX.sel.size) { EX.clear(); EX.paint(); } else { S.clip = null; renderProjects(); } }
+    else done = false;
+    if (done) e.preventDefault();
+  });
+}
+
 function renderProjects() {
+  initExplorer();
+  EX.loadTabs();
   const terms = searchTerms(S.projQ || '');
   if (S.folderAt && !S.projMap[S.folderAt]) S.folderAt = '';          // 消えたフォルダにいたら一番上へ
+  EX.syncTab();
   const here = S.folderAt || '';
   // 右側：検索中は全階層から当たったもの、普段は今いるフォルダの直下
   const base = terms.length
@@ -3755,20 +4161,20 @@ function renderProjects() {
     '</nav>';
 
   const hereP = S.projMap[here];
-  const clip = S.clip && (S.clip.kind === 'folder' ? S.projMap[S.clip.id] : S.tasks.find(t => t.id === S.clip.id)) ? S.clip : null;
-  if (!clip) S.clip = null;
+  if (S.clip) { S.clip.items = (S.clip.items || []).filter(it => EX.exists(it)); if (!S.clip.items.length) S.clip = null; }
+  EX.items().length !== EX.sel.size && Array.from(EX.sel).forEach(k => { if (!EX.exists(EX.parse(k))) EX.sel.delete(k); });
+  const clip = S.clip;
+  const clipName = it => it.kind === 'folder' ? '📁 ' + S.projMap[it.id].name : '📄 ' + (S.tasks.find(t => t.id === it.id) || {}).name;
   const clipHtml = clip ? '<div class="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs ring-1 ring-amber-200">' +
-      '<span>✂ ' + (clip.kind === 'folder' ? '📁 フォルダ' : '📄 タスク') + '「<b>' + esc(clip.kind === 'folder' ? S.projMap[clip.id].name : (S.tasks.find(t => t.id === clip.id) || {}).name) + '</b>」を切り取り中 — 移したい先を開いて貼り付け</span>' +
+      '<span class="min-w-0">✂ <b>' + esc(clip.items.length === 1 ? clipName(clip.items[0]) : clip.items.length + '件') + '</b> を切り取り中 — 移したい先を開いて貼り付け（Ctrl+V）</span>' +
       '<button id="clipPaste" class="rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white">📋 ここ（' + esc(here ? S.projMap[here].name : 'いちばん上') + '）に貼り付け</button>' +
       '<button id="clipCancel" class="rounded px-2 py-1 text-slate-500 hover:bg-white">やめる</button></div>' : '';
   $('#projTools').innerHTML = activeSliceBar() +
-    '<div class="flex flex-col gap-2">' + clipHtml + crumbHtml +
-    '<div class="flex flex-wrap items-center gap-2">' +
-      (here ? '<button class="fold-go shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50" data-fid="' + esc(folderParent(hereP)) + '">← 上へ</button>' : '') +
-      '<button id="projNew" class="shrink-0 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700">＋ フォルダ' + (here ? '（この中に）' : '') + '</button>' +
-      (here ? '<button id="foldTaskNew" class="shrink-0 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">＋ タスク（この中に）</button>' +
-              '<button class="proj-edit shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50" data-pid="' + esc(here) + '">✎ このフォルダを編集</button>' : '') +
-      '<select id="projSort" class="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-600">' +
+    '<div class="flex flex-col gap-2">' + EX.tabsHtml() + EX.barHtml(here) + clipHtml +
+    '<div class="flex flex-wrap items-center gap-2">' + crumbHtml +
+      '<span class="flex-1"></span>' +
+      (here ? '<button class="proj-edit shrink-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50" data-pid="' + esc(here) + '">⚙ このフォルダの設定</button>' : '') +
+      '<select id="projSort" class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600">' +
         PROJ_SORTS.map(o => '<option value="' + o[0] + '"' + (key === o[0] ? ' selected' : '') + '>並び: ' + o[1] + '</option>').join('') +
       '</select>' +
     '</div></div>';
@@ -3778,10 +4184,11 @@ function renderProjects() {
     const bar = s.pct >= 100 ? '#10B981' : s.overdue ? '#f43f5e' : '#6366f1';
     const ms = projMilestones(p);
     const next = ms.length ? (ms.filter(m => m.due && m.due >= todayStr())[0] || ms[0]) : null;
-    return '<div class="proj-card fold-card fold-drop cursor-pointer rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200 hover:shadow-md' + (S.clip && S.clip.kind === 'folder' && S.clip.id === p.id ? ' opacity-50' : '') + '" data-pid="' + esc(p.id) + '" draggable="true" data-drag="folder:' + esc(p.id) + '" data-drop="' + esc(p.id) + '">' +
+    return '<div class="proj-card fold-card fold-drop ex-item cursor-pointer rounded-xl bg-white p-3 shadow-sm ring-1 ring-slate-200 hover:shadow-md' + (EX.isCut('folder', p.id) ? ' opacity-50' : '') + (EX.isSel('folder', p.id) ? ' ex-on' : '') + '" data-pid="' + esc(p.id) + '" data-sel="folder:' + esc(p.id) + '" draggable="true" data-drag="folder:' + esc(p.id) + '" data-drop="' + esc(p.id) + '">' +
       '<div class="mb-1 flex flex-wrap items-center gap-1.5">' +
         '<span class="text-base" aria-hidden="true">' + (p.kids ? '📂' : '📁') + '</span>' +
         '<span class="min-w-0 flex-1 truncate text-sm font-bold text-slate-800">' + esc(p.name || '(名称未設定)') + '</span>' +
+        '<button type="button" class="ex-more rounded px-1.5 text-sm leading-none text-slate-400 hover:bg-slate-100" data-item="folder:' + esc(p.id) + '" aria-label="メニュー" title="メニュー（右クリックでも）">⋯</button>' +
         (p.status === 'Done' ? '<span class="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] text-emerald-700">Done</span>' : '') +
         (s.overdue ? '<span class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">超過 ' + s.overdue + '</span>' : '') +
       '</div>' +
@@ -3815,15 +4222,16 @@ function renderProjects() {
     const shown = own.slice(0, 200);
     taskHtml = '<h3 class="mb-1 mt-4 text-xs font-bold text-slate-500">📄 ' + (here ? 'このフォルダ' : 'フォルダに入っていない') + 'のタスク・メモ（' + own.length + '件' + (doneN ? '／Done ' + doneN + '件' : '') + '）</h3>' +
       (shown.length ? '<div class="space-y-1">' + shown.map(t =>
-        '<div class="flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-slate-100' + (S.clip && S.clip.kind === 'task' && S.clip.id === t.id ? ' opacity-50' : '') + '" draggable="true" data-drag="task:' + esc(t.id) + '">' +
+        '<div class="ex-item flex items-center gap-1.5 rounded-lg bg-white px-2 py-1.5 ring-1 ring-slate-100' + (EX.isCut('task', t.id) ? ' opacity-50' : '') + (EX.isSel('task', t.id) ? ' ex-on' : '') + '" data-sel="task:' + esc(t.id) + '" draggable="true" data-drag="task:' + esc(t.id) + '">' +
           '<span class="cursor-grab select-none text-[11px] text-slate-300" aria-hidden="true">⠿</span>' +
           '<span class="min-w-0 flex-1 cursor-pointer truncate text-xs open-task" data-id="' + esc(t.id) + '">' +
             (isAreaLike(t.gtd) ? '🗒 ' : '') + (t.importance === '高' ? '🚩 ' : '') + (t.repeatRule ? '🔁 ' : '') + esc(t.name) + '</span>' +
-          '<button class="clip-cut shrink-0 rounded px-1 text-[11px] text-slate-400 hover:bg-slate-100" data-kind="task" data-id="' + esc(t.id) + '" title="切り取り">✂</button>' +
+          '<button type="button" class="ex-more shrink-0 rounded px-1.5 text-sm leading-none text-slate-400 hover:bg-slate-100" data-item="task:' + esc(t.id) + '" aria-label="メニュー" title="メニュー（右クリックでも）">⋯</button>' +
           (t.hardDue ? '<span class="shrink-0 rounded bg-rose-50 px-1 text-[10px] font-semibold text-rose-700" title="絶対期限">⛔' + t.hardDue.slice(5) + '</span>' : '') +
           (t.due ? '<span class="shrink-0 text-[10px] text-slate-400" title="目標期限">' + t.due.slice(5) + '</span>' : '') +
         '</div>').join('') + (own.length > shown.length ? '<p class="py-1 text-[11px] text-slate-400">ほか ' + (own.length - shown.length) + '件（タスク一覧で見られます）</p>' : '') + '</div>'
         : '<p class="rounded-lg bg-white py-4 text-center text-[11px] text-slate-400 ring-1 ring-slate-100">直接入っているタスクはありません</p>');
+    taskHtml += here ? relatedHereHtml(here) : '';
   }
 
   const right = (list.length || !here || terms.length ? '<div class="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">' +
@@ -4810,7 +5218,7 @@ function renderNotes() {
   const inFolder = S.notesProj && S.notesProj !== '__none' ? folderSubtree(S.notesProj) : null;   // フォルダは中のフォルダも含む
   let list = allMemos
     .filter(t => arch || mode === 'all' ? true : mode === 'day' ? isDayMemo(t) && t.status !== 'Done' : t.status !== 'Done')
-    .filter(t => !S.notesProj || (S.notesProj === '__none' ? !t.project : !!inFolder[t.project]))
+    .filter(t => !S.notesProj || (S.notesProj === '__none' ? !t.project : !!inFolder[t.project] || (t.relatedProjects || []).some(id => inFolder[id])))   // 関連フォルダ（タグ）も含む
     .filter(t => matchTerms(t.name + SEARCH_SEP + (t.memo || ''), q));
   // メモがあるフォルダだけを選択肢にする（件数つき・道筋で表示）
   const pcount = {};
@@ -7548,12 +7956,27 @@ function renderAssigneeHits(q, boxSel, inputSel) {
 }
 
 /* ---- 関連プロジェクト ---- */
+/* 2026-12：フォルダが増えると全部並べると探せないので、
+   ・何も入力していないとき … 付いているものだけ
+   ・入力しているとき       … 道筋（親 › 子）で当たるもの＋付いているもの（最大40件）
+   主フォルダと同じものは付けても意味がないので出さない。 */
 function filterRelatedChips(q) {
-  const terms = searchTerms(q);
+  const terms = searchTerms(q || '');
+  const main = $('#mProject') ? $('#mProject').value : '';
+  let hits = 0, on = 0;
   $$('#mRelated label').forEach(l => {
     const cb = l.querySelector('input');
-    setHidden(l, !(matchTerms(l.textContent, terms) || (cb && cb.checked)));
+    const checked = !!(cb && cb.checked);
+    if (checked) on++;
+    let show = checked;
+    if (!checked && terms.length && cb.value !== main && hits < 40 && matchTerms(l.textContent, terms)) { show = true; hits++; }
+    setHidden(l, !show);
   });
+  const none = $('#mRelatedNone');
+  if (none) {
+    none.textContent = terms.length && !hits ? '「' + String(q).trim() + '」に当たるフォルダはありません' : '付いていません';
+    setHidden(none, !!on || (!!terms.length && !!hits));
+  }
 }
 
 /* ---- 同じプロジェクトの Areas / Resources のメモを、作業前に見せる ---- */
@@ -9292,6 +9715,7 @@ function openProject(pid, opts) {
   HDR.show();
   $('#pmodal').classList.remove('hidden');
   PBASE = projectFormSig();
+  renderFolderRuleGuide();
   setTimeout(() => { $('#pName').focus(); if (isNew && $('#pName').value) $('#pName').select(); }, 50);
 }
 
@@ -9313,12 +9737,100 @@ function renderParentPicker() {
     (items.slice(0, 300).map(x => row(x.p.id, '📁 ' + esc(terms.length ? folderPathStr(x.p.id) : x.p.name), terms.length ? 0 : x.depth + 1)).join('') ||
       '<p class="px-2 py-2 text-[11px] text-slate-400">見つかりません</p>');
   $('#pParentNow').innerHTML = '選んでいる場所：<b>' + esc(cur ? folderPathStr(cur) : 'いちばん上') + '</b>';
+  renderFolderRuleGuide();
+}
+
+/* =========================================================================
+ * フォルダの構成ルール（2026-12-04）
+ * -------------------------------------------------------------------------
+ *   1階層目＝組織（誰の立場でやるか）／2階層目＝担当分野（終わりのないもの）／3階層目＝案件（終わりのあるもの）
+ *   ・組織名は1階層目にだけ置く（ほかの組織が絡むときは、タスクに 🏷 関連フォルダ を付ける）
+ *   ・3階層まで
+ *   ・同じ名前のフォルダを2か所に作らない（同じまとまりが分かれる元）
+ * 作るとき・移すときに当てはめて、外れていれば理由を出して確かめる（止めはしない）。
+ * =======================================================================*/
+const FOLDER_LEVELS = [
+  { name: '組織', note: '誰の立場でやるか', ex: '彩加・高田RAC・プライベート・上越人材ハイスクール' },
+  { name: '担当分野', note: '終わりのないもの', ex: '補助金・設備管理・ルール' },
+  { name: '案件', note: '終わりのあるもの', ex: 'R8当初計画・〇〇の申請' }
+];
+/** 名前の比べ方：全角半角・大文字小文字・カタカナ/ひらがな・空白や記号の違いは同じとみなす */
+function folderKey(name) {
+  return String(name || '').normalize('NFKC').toLowerCase()
+    .replace(/[\u30a1-\u30f6]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60))
+    .replace(/[\s・･_\-ー－—/／()（）「」【】.,、。]+/g, '');
+}
+function folderLevelOf(parentId) { return parentId ? folderPath(parentId).length + 1 : 1; }
+/**
+ * 作る（移す）フォルダがルールに合っているか。
+ * @param name     フォルダ名
+ * @param parentId 入れる親（'' ＝いちばん上）
+ * @param selfId   既存フォルダを直す・移すときのID（同名チェックで自分を除く・中の深さを数える）
+ * @return [{ kind, text, openId? }]
+ */
+function folderRuleIssues(name, parentId, selfId) {
+  const out = [];
+  const key = folderKey(name);
+  const level = folderLevelOf(parentId);
+  const mine = selfId ? folderSubtree(selfId) : {};
+  // 中にあるフォルダの深さも足す（移すと中ごと深くなる）
+  let below = 0;
+  if (selfId) {
+    const base = folderPath(selfId).length;
+    Object.keys(mine).forEach(id => { below = Math.max(below, folderPath(id).length - base); });
+  }
+  if (level + below > 3) {
+    out.push({ kind: 'depth', text: (level + below) + '階層目になります。ルールは3階層（組織 › 担当分野 › 案件）まで。案件の中の区切りは、マイルストーンやタスクで分けましょう。' });
+  }
+  // 今いちばん上にある組織を、ほかのフォルダの中へ入れようとしている
+  if (selfId && level >= 2 && S.projMap[selfId] && !folderParent(S.projMap[selfId])) {
+    out.push({ kind: 'org', text: '「' + S.projMap[selfId].name + '」は組織（1階層目）です。組織は1階層目に置くルールです。ほかの組織の仕事として関わるときは、そのタスクに 🏷 関連フォルダを付けましょう。' });
+  }
+  if (!key) return out;
+  const tops = folderChildren('').filter(p => !mine[p.id]);
+  if (level >= 2) {
+    const org = tops.filter(p => { const k = folderKey(p.name); return k && (k === key || (k.length >= 2 && key.indexOf(k) >= 0)); })[0];
+    if (org) out.push({ kind: 'org', openId: org.id,
+      text: '「' + org.name + '」は組織（1階層目）にあります。組織名は1階層目だけに置くルールです。ここにフォルダを作らず、タスクに 🏷 関連フォルダ「' + org.name + '」を付けましょう。' });
+  }
+  const same = S.projects.filter(p => !mine[p.id] && folderKey(p.name) === key);
+  if (same.length) {
+    out.push({ kind: 'same', openId: same[0].id,
+      text: '同じ名前のフォルダがあります：' + same.slice(0, 3).map(p => '「' + folderPathStr(p.id) + '」').join('・') +
+            '。同じまとまりが2か所に分かれていないか確かめてください（そこへ入れる・移すなら ✂ 切り取り → 貼り付け）。' });
+  }
+  return out;
+}
+/** 設定画面の案内：この場所が何階層目で、何を置くところか＋ルールから外れているところ */
+function renderFolderRuleGuide() {
+  const box = $('#pRuleGuide');
+  if (!box) return;
+  const parent = $('#pParent').value || '';
+  const self = $('#pmodal').dataset.id || '';
+  const level = folderLevelOf(parent);
+  const lv = FOLDER_LEVELS[Math.min(level, 3) - 1];
+  const issues = folderRuleIssues($('#pName').value, parent, self);
+  // 1階層目なら今ある組織、2階層目以降なら同じ親の中にあるフォルダを見せる（あるものを使ってもらう）
+  const sib = folderChildren(parent).filter(p => p.id !== self).map(p => p.name).sort((a, b) => String(a).localeCompare(String(b), 'ja'));
+  box.innerHTML =
+    '<p class="font-bold text-slate-700">📐 ' + level + '階層目' + (level <= 3 ? '＝' + lv.name + '（' + lv.note + '）' : '（ルールは3階層まで）') + '</p>' +
+    (level <= 3 ? '<p class="text-slate-500">例：' + esc(lv.ex) + '</p>' : '') +
+    (sib.length ? '<p class="mt-1 text-slate-500">' + (parent ? 'この中に今あるもの' : '今ある組織') + '：' + sib.slice(0, 20).map(esc).join('・') + (sib.length > 20 ? ' ほか' + (sib.length - 20) : '') + '</p>' : '') +
+    (issues.length ? '<ul class="mt-1.5 space-y-1">' + issues.map(i => '<li class="rounded bg-amber-50 px-2 py-1 text-amber-800 ring-1 ring-amber-200">⚠ ' + esc(i.text) + '</li>').join('') + '</ul>' : '');
 }
 
 async function saveProject() {
   const pid = $('#pmodal').dataset.id || '';
   const name = $('#pName').value.trim();
   if (!name) { toast('フォルダ名を入力してください', 'err'); $('#pName').focus(); return; }
+  {
+    // ルールから外れていたら、理由を見せてから確かめる（新しく作るときと、場所・名前を変えたとき）
+    const cur = pid ? S.projMap[pid] : null;
+    const parent0 = $('#pParent').value || '';
+    const changed = !cur || cur.name !== name || folderParent(cur) !== parent0;
+    const issues = changed ? folderRuleIssues(name, parent0, pid) : [];
+    if (issues.length && !confirm('フォルダのルールと違うところがあります。\n\n' + issues.map(i => '・' + i.text).join('\n\n') + '\n\nこのまま保存しますか？')) return;
+  }
   const ms = collectMilestones();
   const dto = {
     id: pid, name: name, start: $('#pStart').value, end: $('#pEnd').value,
@@ -9784,7 +10296,10 @@ document.addEventListener('drop', e => {
   if (!tg) return;
   e.preventDefault();
   $$('#view-projects .drop-hover').forEach(x => x.classList.remove('drop-hover'));
-  const parts = String(S.dragItem).split(':'); S.dragItem = null;
+  const k = String(S.dragItem); S.dragItem = null;
+  // 複数選んだうちの1つをドラッグしたら、選んだもの全部を移す（エクスプローラーと同じ）
+  if (EX.sel.has(k) && EX.sel.size > 1) { EX.moveItems(EX.items(), tg.dataset.drop || ''); return; }
+  const parts = k.split(':');
   moveToFolder(parts[0], parts.slice(1).join(':'), tg.dataset.drop || '');
 });
 document.addEventListener('dragend', () => { S.dragItem = null; $$('#view-projects .drop-hover').forEach(x => x.classList.remove('drop-hover')); });
@@ -10027,11 +10542,13 @@ function bindEvents() {
   // 検索欄はツリーの上（本文）に移ったので、文書全体で受ける
   document.addEventListener('input', e => {
     if (e.target.id === 'pParentQ' && !e.isComposing) { renderParentPicker(); return; }
+    if (e.target.id === 'pName' && !e.isComposing) { renderFolderRuleGuide(); return; }
     if (e.target.id !== 'projQ' || e.isComposing) return;
     projQFilter(e.target);
   });
   document.addEventListener('compositionend', e => {
     if (e.target.id === 'pParentQ') renderParentPicker();
+    if (e.target.id === 'pName') renderFolderRuleGuide();
     if (e.target.id === 'projQ') projQFilter(e.target);
   });
 
@@ -10260,10 +10777,17 @@ function bindEvents() {
     if (e.target.id === 'projNew') { openProject('', { parent: S.folderAt || '' }); return; }
     if (e.target.id === 'foldTaskNew') { openTask(null, { preset: { project: S.folderAt || '' } }); return; }
     if (e.target.id === 'projClear') { S.projQ = ''; S.projCats = []; renderProjects(); return; }
+    const ro = e.target.closest('.rel-off');
+    if (ro) {                                                   // 関連フォルダのタグを外す（主のフォルダは変えない）
+      e.stopPropagation();
+      const t = S.tasks.find(x => x.id === ro.dataset.id);
+      if (t) { t.relatedProjects = (t.relatedProjects || []).filter(id => id !== ro.dataset.pid); localSave(t); renderProjects(); toast('🏷 関連から外しました'); }
+      return;
+    }
     const cc = e.target.closest('.clip-cut');
-    if (cc) { e.stopPropagation(); S.clip = { kind: cc.dataset.kind, id: cc.dataset.id }; renderProjects(); toast('✂ 切り取りました。移したい先のフォルダを開いて「📋 ここに貼り付け」を押してください'); return; }
+    if (cc) { e.stopPropagation(); EX.cut([{ kind: cc.dataset.kind, id: cc.dataset.id }]); return; }
     if (e.target.id === 'clipCancel') { S.clip = null; renderProjects(); return; }
-    if (e.target.id === 'clipPaste' && S.clip) { const c = S.clip; S.clip = null; moveToFolder(c.kind, c.id, S.folderAt || '').then(ok => { if (!ok) { S.clip = c; renderProjects(); } }); return; }
+    if (e.target.id === 'clipPaste' && S.clip) { EX.paste(S.folderAt || ''); return; }
     const ppk = e.target.closest('.pp-pick');
     if (ppk) { $('#pParent').value = ppk.dataset.id; renderParentPicker(); return; }
     const ftt = e.target.closest('.ft-tog');
@@ -11068,6 +11592,9 @@ function bindEvents() {
     renderAssigneeHits('', '#flowAssigneeHits', '#flowAssignee');
   });
   $('#mRelatedSearch').addEventListener('input', e => filterRelatedChips(e.target.value));
+  // 付けた・外したら表示をそろえる。主のフォルダを変えたら、それと同じ関連は候補から外す
+  $('#mRelated').addEventListener('change', () => filterRelatedChips($('#mRelatedSearch').value));
+  $('#mProject').addEventListener('change', () => filterRelatedChips($('#mRelatedSearch').value));
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
       // 重なっているときは一番上だけ閉じる（プロジェクト画面→タスク編集画面の順）
