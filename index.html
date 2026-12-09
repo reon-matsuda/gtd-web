@@ -1309,6 +1309,17 @@ const SRV = {
   get(id) { return this.m[id] || null; }
 };
 
+/**
+ * サーバーが作った繰り返しの次の回を画面に足す（2026-12-09）
+ * 同じIDが既に一覧にあれば足さない（二重表示の防止）。サーバーの状態としても覚えておく。
+ */
+function addNextOccurrences(next) {
+  if (!next || !next.id || S.tasks.some(x => x.id === next.id)) return 0;
+  const t = Object.assign({}, next); delete t.skippedOld;
+  S.tasks.unshift(t); SRV.put(t);
+  return 1;
+}
+
 const Q = {
   ids: [],            // [{id, type:'save'|'delete'}] ※同じidは1件に集約される
   errors: [],         // [{id, name, type, error, at, permanent}] 同期に失敗した内容
@@ -1525,7 +1536,7 @@ const Q = {
           const lt = S.tasks.find(t => t.id === op.tempId);
           if (lt && op.tempId !== r.task.id) { lt.id = r.task.id; lt.clientId = r.task.clientId || lt.clientId; }
           live.id = r.task.id; live.base = SRV.get(r.task.id); live.keep = true;
-          if (r.next) S.tasks.unshift(r.next);
+          if (r.next) addNextOccurrences(r.next);
           return;
         }
         if (r.task) {
@@ -1547,7 +1558,7 @@ const Q = {
           }
         }
         if (r.deleted) S.tasks = S.tasks.filter(t => t.id !== r.deleted);
-        if (r.next) S.tasks.unshift(r.next);
+        if (r.next) addNextOccurrences(r.next);
       });
 
       // 送信済みをキューから除去（失敗分・送っている間にまた直したものは残して次回送る）
@@ -8424,10 +8435,11 @@ async function makeNextNow() {
   busy(true, '次回タスクを作成中…');
   try {
     const created = await api.createNextRecurringTaskNow(editingId);
-    S.tasks.unshift(created);
+    addNextOccurrences(created);
+    saveCache();
     S.historyCache = {};
     updateRepeatUI(); renderCurrent();
-    toast('次回タスクを作成しました（' + (created.execDate || '日付未設定') + '）');
+    toast('次回タスクを作成しました（' + (created.execDate || '日付未設定') + '）' + (created.skippedOld ? '｜止まっていた間の ' + created.skippedOld + '回分は飛ばしました' : ''));
   } catch (e) { toast('作成に失敗: ' + (e.message || e), 'err'); }
   finally { busy(false); }
 }
