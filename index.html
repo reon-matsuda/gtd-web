@@ -7364,7 +7364,7 @@ function flowSave(markDone) {
   const task = Object.assign({}, t, {
     name: String(d.name || '').trim(),
     gtd: d.gtd || t.gtd || '00_INBOX', project: d.project, execDate: d.execDate,
-    due: d.due, hardDue: d.hardDue || '', asap: d.asap,
+    due: isAreaLike(d.gtd || t.gtd) ? '' : d.due, hardDue: d.hardDue || '', asap: d.asap,   // メモは目標期限を持たない（2026-12-10）
     reschedulable: d.reschedulable,
     place: d.location === 'どこでも' ? '' : (d.place || ''),
     keepOverdue: d.repeatRule ? !!d.keepOverdue : !!t.keepOverdue,
@@ -7750,6 +7750,15 @@ function fillTaskForm(t, DEF) {
   $('#mExec').value = v('execDate', '');
   $('#mDue').value = v('due', '');
   $('#mHardDue').value = v('hardDue', '');
+  /* 2026-12-10：メモ（Areas / Resources）には目標期限の欄が無い。それでも目標期限が入っていると、
+     見えない日付で「その日だけ」になり、その日を過ぎると自動で Done になってしまう。
+     メモを開いたときは、実際に効いている日付（目標期限と絶対期限の早いほう）を「絶対期限」の欄に出し、
+     見えるようにする（消したければ × で消せる）。保存すると目標期限は空になり、絶対期限に一本化される。 */
+  if (isAreaLike($('#mGtd').value) && $('#mDue').value) {
+    const ds = [$('#mDue').value, $('#mHardDue').value].filter(Boolean).sort();
+    $('#mHardDue').value = ds[0];
+    $('#mDue').value = '';
+  }
   $('#mAssignee').value = v('assignee', '');
   renderAssigneeHits('');
   $('#mResched').value = v('reschedulable', DEF.reschedulable);
@@ -8059,7 +8068,8 @@ function collectModalTask() {
   return Object.assign({}, base, {
     name: $('#mName').value.trim(), memo: $('#mMemo').value, status: $('#mStatus').value, gtd: $('#mGtd').value,
     project: $('#mProject').value, importance: $('#mImportance').value,
-    execDate: $('#mExec').value, due: $('#mDue').value, hardDue: $('#mHardDue').value,
+    // メモ（Areas / Resources）は目標期限を持たない。タスクから変えたとき、隠れた目標期限を持ち越さない
+    execDate: $('#mExec').value, due: isAreaLike($('#mGtd').value) ? '' : $('#mDue').value, hardDue: $('#mHardDue').value,
     assignee: $('#mAssignee').value.trim(), reschedulable: $('#mResched').value,
     location: $('#mLocation').value, place: $('#mLocation').value === 'どこでも' ? '' : $('#mPlace').value,
     estMin: $('#mEst').value === '' ? '' : Number($('#mEst').value),
