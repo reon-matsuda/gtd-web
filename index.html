@@ -7128,6 +7128,35 @@ function flowLogAdd(id) {
   try { localStorage.setItem(FLOW_LOG_KEY, JSON.stringify({ date: todayStr(), ids: ids })); } catch (e) {}
 }
 
+/**
+ * 「●件中 〇件目」の数え方（2026-12-10）
+ * -----------------------------------------------------------------------------
+ * 以前は「残りの件数中 1件目」だったので、1件整理するたびに分母が減っていた（43→42→…）。
+ * 今日の最初に高速整理に並んでいたタスクを覚えておき、
+ *   ● ＝ 今日の対象（日付が変わった後、最初に開いたときの件数。途中で増えた新しいタスクは足す）
+ *   〇 ＝ そのうち整理し終わった数 ＋ 1
+ * にする。整理・スキップ・ほかの端末での整理、どれで列から消えても「終わった」に数える。
+ * 覚えるのはこの端末だけ（localStorage）。日付が変わったら数え直す。
+ */
+const FLOW_DAY_KEY = 'gtdFlowDay_v1';
+function flowDayCount(q) {
+  const today = todayStr();
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(FLOW_DAY_KEY) || 'null'); } catch (e) {}
+  if (!o || o.date !== today || !Array.isArray(o.ids)) o = { date: today, ids: [] };
+  const known = new Set(o.ids);
+  // 作成直後の仮ID（tmp_）は数えない。同期で本当のIDになってから足す（二重に数えないため）
+  const add = q.map(t => t.id).filter(id => id && String(id).indexOf('tmp_') !== 0 && !known.has(id));
+  if (add.length || !o.ids.length) {
+    o.ids = o.ids.concat(add);
+    try { localStorage.setItem(FLOW_DAY_KEY, JSON.stringify(o)); } catch (e) {}
+  }
+  const inQ = new Set(q.map(t => t.id));
+  const done = o.ids.filter(id => !inQ.has(id)).length;
+  const total = Math.max(o.ids.length, done + q.length);
+  return { total: total, pos: Math.min(done + 1, total) };
+}
+
 function renderFlow() {
   syncFlowInputs();
   const q = flowQueue();
@@ -7165,13 +7194,14 @@ function renderFlow() {
   }, S.flowDraft && S.flowDraft.__id === t.id ? S.flowDraft : {}, { __id: t.id });
 
   const today = todayStr();
+  const dc = flowDayCount(q);
   // Areas / Resources のときは「実行するための欄」を出さない（モーダルと同じ方針）
   const ar = isAreaLike(d.gtd);
   $('#flowCard').innerHTML =
     '<div class="mx-auto max-w-2xl rounded-2xl bg-white p-4 shadow-lg ring-1 ring-slate-200 sm:p-6">' +
       '<div class="mb-1 flex items-center gap-2 text-[11px] text-slate-400">' +
         (S.flowHist && S.flowHist.length ? '<button id="flowBack" class="rounded-full border border-slate-300 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50">← 1つ前</button>' : '') +
-        '<span class="rounded-full bg-slate-100 px-2 py-0.5">' + (S.flowBackId ? '戻って編集中' : q.length + '件中 1件目') + '</span>' +
+        '<span class="rounded-full bg-slate-100 px-2 py-0.5">' + (S.flowBackId ? '戻って編集中' : dc.total + '件中 ' + dc.pos + '件目') + '</span>' +
         (t.repeatRule ? '<span class="rounded-full bg-violet-100 px-2 py-0.5 text-violet-700">🔁 繰り返し</span>' : '') +
         '<span class="ml-auto">' + esc(rankLabel(t)) + '</span>' +
       '</div>' +
