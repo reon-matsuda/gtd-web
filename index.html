@@ -11874,6 +11874,10 @@ function bindEvents() {
   document.addEventListener('input', e => {
     if (e.target.id === 'notesQ' && !e.isComposing) { S.notesQ = e.target.value; const pos = e.target.selectionStart; renderNotes(); const el = $('#notesQ'); el.focus(); el.setSelectionRange(pos, pos); }
   });
+  // 日本語入力で確定したときも絞り込む（確定の瞬間は compositionend しか来ない）
+  document.addEventListener('compositionend', e => {
+    if (e.target.id === 'notesQ') { S.notesQ = e.target.value; const pos = e.target.selectionStart; renderNotes(); const el = $('#notesQ'); if (el) { el.focus(); el.setSelectionRange(pos, pos); } }
+  });
 
   // お知らせ
   $('#btnBell').onclick = openNotices;
@@ -11989,6 +11993,10 @@ function bindEvents() {
   $('#mAssignee').addEventListener('focus', e => renderAssigneeHits(e.target.value || '*open'));
   // 高速整理の担当者も同じ検索つきの候補にする
   document.addEventListener('input', e => { if (e.target.id === 'flowAssignee' && !e.isComposing) renderAssigneeHits(e.target.value || '*open', '#flowAssigneeHits', '#flowAssignee'); });
+  // 2026-12-10：日本語入力（IME）で確定したときにも絞り込む。
+  // 変換中の input は飛ばしているが、確定の瞬間は compositionend しか来ないので、
+  // これが無いと「橋本」と確定しても次のキーを押すまで一覧が変わらなかった
+  document.addEventListener('compositionend', e => { if (e.target.id === 'flowAssignee') renderAssigneeHits(e.target.value || '*open', '#flowAssigneeHits', '#flowAssignee'); });
   document.addEventListener('focusin', e => { if (e.target.id === 'flowAssignee') renderAssigneeHits(e.target.value || '*open', '#flowAssigneeHits', '#flowAssignee'); });
   document.addEventListener('click', e => {
     const ah = e.target.closest('.as-hit[data-input="#flowAssignee"]');
