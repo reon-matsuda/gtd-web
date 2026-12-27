@@ -668,8 +668,9 @@
           <div><label class="lbl">GTD種別 <button class="ml-1 rounded bg-slate-100 px-1.5 text-[10px] text-slate-600 hover:bg-slate-200 inline-add" data-kind="gtd">＋新規</button></label><select id="mGtd" class="inp"></select></div>
           <div><label class="lbl">📁 フォルダ <button class="ml-1 rounded bg-slate-100 px-1.5 text-[10px] text-slate-600 hover:bg-slate-200 inline-add" data-kind="project">＋新規</button></label>
             <input id="mProjSearch" type="text" class="inp mb-1" autocomplete="off" placeholder="フォルダ名で検索（上の階層の名前でも・スペースで絞り込み）">
-            <div id="mProjHits" class="mb-1 hidden max-h-36 overflow-y-auto rounded-lg border border-slate-200 bg-white"></div>
-            <div class="clr-wrap"><select id="mProject" class="inp"></select><button type="button" class="clr" data-clear="mProject" title="空欄にする" aria-label="空欄にする">×</button></div></div>
+            <div id="mProjHits" class="mb-1 hidden max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white"></div>
+            <div class="clr-wrap"><select id="mProject" class="inp"></select><button type="button" class="clr" data-clear="mProject" title="空欄にする" aria-label="空欄にする">×</button></div>
+            <p id="mProjNow" class="mt-1 text-[11px] leading-snug text-slate-500" style="overflow-wrap:anywhere" hidden></p></div>
           <div><label class="lbl">重要度</label><div class="clr-wrap"><select id="mImportance" class="inp"><option value="">未設定</option><option value="高">高</option><option value="低">低</option></select><button type="button" class="clr" data-clear="mImportance" title="空欄にする" aria-label="空欄にする">×</button></div></div>
           <div class="col-span-2"><label class="lbl">🏷 関連フォルダ（タグ） <span class="text-[10px] font-normal text-slate-400">ほかの組織・フォルダにも関わるとき。そのフォルダを開いたときにも出ます（閲覧権限には影響しません）</span></label>
             <input id="mRelatedSearch" type="text" class="inp mb-1 py-1.5 text-xs" autocomplete="off" placeholder="フォルダ名で探して付ける（上の階層の名前でも・スペースで絞り込み）">
@@ -3231,6 +3232,8 @@ function filterPanel(panel, q) {
     const hit = matchTerms(l.textContent + (l.dataset.s ? SEARCH_SEP + l.dataset.s : ''), terms) || (cb && cb.checked);   // data-s：フォルダの道筋でも当てる
     setHidden(l, !hit);          // hidden属性＋クラスの二段構えで確実に消す
     if (hit) hits++;
+    const pathEl = l.querySelector('.ms-path');      // 検索中だけ、フォルダの置き場所も出す（字下げの親が隠れて分からなくなるため）
+    if (pathEl) setHidden(pathEl, !terms.length);
   });
   // 1件も無いときは、真っ白にせず理由を出す
   let empty = panel.querySelector('.ms-empty');
@@ -3251,6 +3254,14 @@ function applyMsSearchFilters() {
   });
 }
 
+/** 絞り込みのフォルダ1件：長い名前は切らずに折り返す。検索中は置き場所も2行目に出す */
+function msFolderHtml(o) {
+  const depth = (String(o.l).match(/^\u3000*/) || [''])[0].length;
+  const parents = String(o.s).split(' › ').slice(0, -1).join(' › ');
+  return '<span class="min-w-0 flex-1 leading-snug" style="overflow-wrap:anywhere;padding-left:' + depth * 12 + 'px">' + esc(String(o.l).replace(/^\u3000+/, '')) +
+    (parents ? '<span class="ms-path block text-[11px] text-slate-500" hidden>' + esc(parents) + '</span>' : '') + '</span>';
+}
+
 function renderMultiSelects() {
   $('#msRow').innerHTML = msDefs().map(d => {
     const sel = S.f[d.key] || [];
@@ -3264,9 +3275,9 @@ function renderMultiSelects() {
       '<div class="ms-panel absolute left-0 top-full z-[60] mt-1 hidden max-h-72 w-64 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5 shadow-xl">' +
         (d.opts.length > 8 ? '<input class="ms-search mb-1 w-full rounded border border-slate-300 px-2 py-1 text-xs" placeholder="名前で絞り込み" value="' + esc(S.msSearch[d.key] || '') + '">' : '') +
         '<button class="ms-clear mb-1 w-full rounded px-2 py-1 text-left text-[11px] text-slate-500 hover:bg-slate-50">すべて解除</button>' +
-        d.opts.map(o => '<label class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"' + (o.s ? ' data-s="' + esc(o.s) + '"' : '') + '>' +
+        d.opts.map(o => '<label class="flex cursor-pointer ' + (o.s ? 'items-start' : 'items-center') + ' gap-2 rounded px-2 py-1 text-xs hover:bg-slate-50"' + (o.s ? ' data-s="' + esc(o.s) + '"' : '') + '>' +
           '<input type="checkbox" class="ms-cb rounded border-slate-300" value="' + esc(o.v) + '"' + (sel.indexOf(o.v) >= 0 ? ' checked' : '') + '>' +
-          '<span class="truncate' + (o.s ? ' whitespace-pre' : '') + '">' + esc(o.l) + '</span></label>').join('') +
+          (o.s ? msFolderHtml(o) : '<span class="truncate">' + esc(o.l) + '</span>') + '</label>').join('') +
       '</div></div>';
   }).join('');
   applyMsSearchFilters();      // 作り直したあとも絞り込み状態を維持する
@@ -3633,6 +3644,29 @@ function folderPath(id) {
   return out;
 }
 function folderPathStr(id) { return folderPath(id).join(' › '); }
+/**
+ * フォルダ候補の見せ方（2026-12-27）：1行目＝そのフォルダの名前、2行目＝置いてある場所。
+ * 以前は「親 › 子 › 孫」を1行に並べて右端で切っていたため、深いフォルダほど
+ * 肝心の名前が見えず、どの候補も同じに見えていた。どちらの行も折り返して全文を出す。
+ */
+function folderHitHtml(id) {
+  const path = folderPath(id), name = path.pop() || '';
+  return '<span class="block leading-snug" style="overflow-wrap:anywhere">' + esc(name) + '</span>' +
+    (path.length ? '<span class="block text-[11px] font-normal leading-snug text-slate-500" style="overflow-wrap:anywhere">' + esc(path.join(' › ')) + '</span>' : '');
+}
+/** プルダウンの中の1件。閉じたときは右端が切れるので、名前を先・場所を後に書く */
+function folderOptionText(id) {
+  const path = folderPath(id), name = path.pop() || '';
+  return name + (path.length ? '（' + path.join(' › ') + '）' : '');
+}
+/** 選択中のフォルダの場所を、プルダウンの下に全文で出す（いちばん上のフォルダ・未選択なら出さない） */
+function showFolderNow(boxSel, id) {
+  const box = $(boxSel);
+  if (!box) return;
+  const path = id ? folderPath(id) : [];
+  box.textContent = path.length > 1 ? '📍 ' + path.join(' › ') : '';
+  setHidden(box, path.length <= 1);
+}
 /** フォルダを木の順（親→子）に並べ、深さ付きで返す。選択肢の字下げ用 */
 function folderTreeList() {
   const out = [];
@@ -7032,13 +7066,14 @@ function renderProjHits(hitsSel, selSel, q) {
   if (!box) return;
   const sel = $(selSel);
   const cur = sel ? sel.value : '';
+  if (selSel === '#mProject') showFolderNow('#mProjNow', cur);
   if (!q) { box.classList.add('hidden'); box.innerHTML = ''; return; }
   const list = projSuggestMatches(q, cur);
   box.classList.remove('hidden');
   box.innerHTML = (list.length
-    ? list.map(p => '<button type="button" class="pj-hit block w-full truncate px-2 py-1.5 text-left text-xs hover:bg-indigo-50 ' +
+    ? list.map(p => '<button type="button" class="pj-hit block w-full border-b border-slate-100 px-2 py-1.5 text-left text-xs hover:bg-indigo-50 ' +
         (p.id === cur ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-700') +
-        '" data-id="' + esc(p.id) + '" data-sel="' + esc(selSel) + '" data-hits="' + esc(hitsSel) + '">' + esc(folderPathStr(p.id)) + '</button>').join('')
+        '" data-id="' + esc(p.id) + '" data-sel="' + esc(selSel) + '" data-hits="' + esc(hitsSel) + '">' + folderHitHtml(p.id) + '</button>').join('')
     : '') + newProjRow(q, 'task', list.length);
 }
 
@@ -7052,10 +7087,10 @@ function newProjRow(q, from, hitCount) {
   const name = String(q || '').trim();
   if (!name) return '';
   const strong = !hitCount;
-  return '<button type="button" class="pj-new block w-full truncate px-2 py-2 text-left text-xs ' +
+  return '<button type="button" class="pj-new block w-full px-2 py-2 text-left text-xs ' +
     (strong ? 'bg-indigo-50 font-medium text-indigo-700 hover:bg-indigo-100'
             : 'border-t border-slate-100 text-indigo-600 hover:bg-indigo-50') +
-    '" data-name="' + esc(name) + '" data-from="' + esc(from) + '">' +
+    '" style="overflow-wrap:anywhere" data-name="' + esc(name) + '" data-from="' + esc(from) + '">' +
     (strong ? '一致なし — ' : '') + '＋「' + esc(name) + '」を新しいフォルダとして作成</button>';
 }
 
@@ -7069,16 +7104,16 @@ function flowProjMatches(d) {
 
 function flowProjOptions(d) {
   return flowProjMatches(d).map(p =>
-    '<option value="' + esc(p.id) + '"' + ((d && d.project) === p.id ? ' selected' : '') + '>' + esc(folderPathStr(p.id)) + '</option>').join('');
+    '<option value="' + esc(p.id) + '"' + ((d && d.project) === p.id ? ' selected' : '') + '>' + esc(folderOptionText(p.id)) + '</option>').join('');
 }
 
 function flowProjHits(d) {
   const list = flowProjMatches(d);
   if (!S.flowProjQ) return '';
   return list.slice(0, 12).map(p =>
-    '<button type="button" class="fl-proj block w-full truncate px-2 py-1.5 text-left text-xs hover:bg-indigo-50 ' +
+    '<button type="button" class="fl-proj block w-full border-b border-slate-100 px-2 py-1.5 text-left text-xs hover:bg-indigo-50 ' +
       ((d && d.project) === p.id ? 'bg-indigo-50 font-medium text-indigo-700' : 'text-slate-700') + '" ' +
-      'data-id="' + esc(p.id) + '">' + esc(folderPathStr(p.id)) + '</button>').join('') +
+      'data-id="' + esc(p.id) + '">' + folderHitHtml(p.id) + '</button>').join('') +
     newProjRow(S.flowProjQ, 'flow', list.length);
 }
 
@@ -7227,12 +7262,14 @@ function renderFlow() {
           // 名前を打つとその場で候補が絞れる。候補をクリックすれば即確定。上の階層の名前でも当たる
           '<input id="flowProjSearch" type="text" class="inp py-1.5 text-xs" autocomplete="off" ' +
             'placeholder="フォルダ名で検索（' + S.projects.length + '件）" value="' + esc(S.flowProjQ || '') + '">' +
-          '<div id="flowProjHits" class="mt-1 max-h-32 overflow-y-auto rounded-lg border border-slate-200 bg-white' +
+          '<div id="flowProjHits" class="mt-1 max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white' +
             (S.flowProjQ ? '' : ' hidden') + '">' + flowProjHits(d) + '</div>' +
           '<select id="flowProject" class="inp mt-1 py-1.5 text-xs">' +
             '<option value="">（なし）</option>' +
             flowProjOptions(d) +
-          '</select></div>' +
+          '</select>' +
+          '<p id="flowProjNow" class="mt-1 text-[11px] leading-snug text-slate-500" style="overflow-wrap:anywhere"' + (folderPath(d.project).length > 1 ? '' : ' hidden') + '>' +
+            (folderPath(d.project).length > 1 ? '📍 ' + esc(folderPathStr(d.project)) : '') + '</p></div>' +
         '<div><p class="lbl">実行日</p><div class="flex flex-wrap gap-1.5">' +
           quickBtn('fl-date', today, '今日', d.execDate === today) +
           quickBtn('fl-date', addDays(today, 1), '明日', d.execDate === addDays(today, 1)) +
@@ -10050,10 +10087,10 @@ function renderParentPicker() {
   const ex = $('#pmodal').dataset.exclude ? folderSubtree($('#pmodal').dataset.exclude) : {};
   const terms = searchTerms($('#pParentQ').value || '');
   const items = folderTreeList().filter(x => !ex[x.p.id] && (!terms.length || matchTerms(folderPath(x.p.id).join(SEARCH_SEP), terms)));
-  const row = (id, label, depth) => '<button type="button" class="pp-pick flex w-full items-center gap-1 truncate rounded px-2 py-1 text-left text-xs ' +
+  const row = (id, label, depth) => '<button type="button" class="pp-pick flex w-full items-start gap-1 rounded px-2 py-1 text-left text-xs ' +
     (id === cur ? 'bg-indigo-100 font-semibold text-indigo-900' : 'text-slate-700 hover:bg-slate-50') + '" data-id="' + esc(id) + '" style="padding-left:' + (8 + depth * 14) + 'px">' + label + '</button>';
   box.innerHTML = (terms.length ? '' : row('', '🗂 （いちばん上）', 0)) +
-    (items.slice(0, 300).map(x => row(x.p.id, '📁 ' + esc(terms.length ? folderPathStr(x.p.id) : x.p.name), terms.length ? 0 : x.depth + 1)).join('') ||
+    (items.slice(0, 300).map(x => row(x.p.id, '<span class="shrink-0">📁</span><span class="min-w-0 flex-1" style="overflow-wrap:anywhere">' + (terms.length ? folderHitHtml(x.p.id) : esc(x.p.name)) + '</span>', terms.length ? 0 : x.depth + 1)).join('') ||
       '<p class="px-2 py-2 text-[11px] text-slate-400">見つかりません</p>');
   $('#pParentNow').innerHTML = '選んでいる場所：<b>' + esc(cur ? folderPathStr(cur) : 'いちばん上') + '</b>';
   renderFolderRuleGuide();
@@ -11096,6 +11133,7 @@ function bindEvents() {
       const hitsBox = $('#flowProjHits');
       if (hitsBox) { hitsBox.innerHTML = ''; hitsBox.classList.add('hidden'); }
       if (sel) { sel.innerHTML = '<option value="">（なし）</option>' + flowProjOptions(d); sel.value = d.project; }
+      showFolderNow('#flowProjNow', d.project);
       return;
     }
   });
@@ -11129,6 +11167,7 @@ function bindEvents() {
     if (e.target.id === 'flowProject') {
       d.project = e.target.value;
       d.categories = (S.projMap[e.target.value] || {}).categories || [];   // 分類も引き継ぐ
+      showFolderNow('#flowProjNow', d.project);
     }
     if (e.target.id === 'flowDate') { d.execDate = e.target.value; renderFlow(); }
     if (e.target.id === 'flowMemo') { d.memo = e.target.value; }
@@ -11723,7 +11762,7 @@ function bindEvents() {
     if (!r) return;
     // 追加したものを即座に選択状態にする
     if (kind === 'gtd') $('#mGtd').value = v.trim();
-    else if (kind === 'project') $('#mProject').value = r.id;
+    else if (kind === 'project') { $('#mProject').value = r.id; showFolderNow('#mProjNow', r.id); }
     else if (kind === 'assignee') $('#mAssignee').value = v.trim();
     else if (kind === 'location') $('#mLocation').value = v.trim();
     else if (kind === 'category') {
@@ -11936,7 +11975,7 @@ function bindEvents() {
   });
 
   // プロジェクトを選び直したら、タスクの分類もそれに合わせる
-  $('#mProject').addEventListener('change', e => { applyProjectCategories(e.target.value); });
+  $('#mProject').addEventListener('change', e => { applyProjectCategories(e.target.value); showFolderNow('#mProjNow', e.target.value); });
 
   // マイルストーン行の追加・削除
   $('#pMsAdd').addEventListener('click', () => {
